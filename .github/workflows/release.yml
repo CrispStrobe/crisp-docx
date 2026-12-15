@@ -10,7 +10,8 @@ name: release
 #      `gh release upload --clobber` on completion. As soon as a job
 #      finishes its asset shows up in the release.
 #   3. `finalize-release` (if: always()) recomputes SHA256SUMS from
-#      whatever assets actually landed and uploads it.
+#      whatever assets actually landed and uploads it (verify with
+#      `sha256sum -c SHA256SUMS --ignore-missing`).
 #
 # The `macos-13` (x86_64-apple-darwin) runner has been intermittently
 # unavailable; that one job is `continue-on-error: true` with a
@@ -240,15 +241,24 @@ jobs:
       - name: Download release assets + sha256sum
         env:
           GH_TOKEN: ${{ github.token }}
+          # No checkout in this job, so gh needs the repository spelled out.
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.init-release.outputs.tag }}
         run: |
+          set -euo pipefail
           mkdir assets && cd assets
-          # Download every asset currently on the release. The old
-          # sha256sums.txt (if any) is included; we exclude it from
-          # the input list and overwrite at the end via --clobber.
-          gh release download "$TAG" --dir .
+          # Download every asset currently on the release, minus any
+          # earlier checksum file (overwritten below via --clobber).
+          gh release download "$TAG" --dir . --skip-existing
+          rm -f SHA256SUMS sha256sums.txt
           ls -la
-          find . -maxdepth 1 -type f ! -name 'sha256sums.txt' -print0 \
-            | xargs -0 sha256sum > sha256sums.txt
-          cat sha256sums.txt
-          gh release upload "$TAG" sha256sums.txt --clobber
+          # One "<sha256>  <file>" line per archive / wheel, sorted by name,
+          # the format `sha256sum -c` reads.
+          find . -maxdepth 1 -type f -printf '%P\0' \
+            | sort -z \
+            | xargs -0 sha256sum > SHA256SUMS
+          cat SHA256SUMS
+          test -s SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS --clobber
+          # Drop the old lower-case name if an earlier run uploaded it.
+          gh release delete-asset "$TAG" sha256sums.txt --yes 2>/dev/null || true

@@ -229,12 +229,12 @@ dependencies = [
 name = "crisp-docx-cli"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "clap",
  "crisp-docx-core",
  "serde_json",
  "tracing",
  "tracing-subscriber",
+ "zip",
 ]
 
 [[package]]
@@ -291,18 +291,18 @@ dependencies = [
 
 [[package]]
 name = "crispasr"
-version = "0.8.6"
+version = "0.8.32"
 dependencies = [
  "crispasr-sys",
 ]
 
 [[package]]
 name = "crispasr-sys"
-version = "0.8.6"
+version = "0.8.32"
 
 [[package]]
 name = "crispembed"
-version = "0.4.0"
+version = "0.17.21"
 dependencies = [
  "crispembed-sys",
  "libc",
@@ -310,7 +310,7 @@ dependencies = [
 
 [[package]]
 name = "crispembed-sys"
-version = "0.4.0"
+version = "0.17.21"
 
 [[package]]
 name = "crossbeam-utils"

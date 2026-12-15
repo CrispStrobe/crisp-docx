@@ -34,25 +34,32 @@ mod heading_inference;
 mod inline_md;
 mod normalize_tags;
 mod note_injection;
+mod notes_check;
 mod notes_kind;
 mod paragraph_runs;
 mod paragraph_text;
 mod quote_style;
 mod rsid_strip;
+mod sanitize;
 mod steps;
 mod strip_paragraph_bold;
 mod style_classify;
 mod style_mapper;
 mod transplant;
+mod typography;
 
 pub use blueprint::{analyze_blueprint, BlueprintSchema, SectionInfo};
-pub use check::{check_package, CheckReport};
+pub use check::{check_package, CheckFinding, CheckReport};
 pub use clean_runs::clean_runs;
 pub use error::{Error, Result};
 pub use footnote_format::{apply_footnote_format, extract_footnote_format, FootnoteFormat};
-pub use heading_inference::{apply_heading_inferences, infer_heading_levels, HeadingInference};
+pub use heading_inference::{
+    apply_heading_inferences, apply_headings_in_place, infer_heading_levels, HeadingInference,
+    InPlaceHeadingReport,
+};
 pub use normalize_tags::normalize_tags;
 pub use note_injection::{inject_footnotes, InjectionReport};
+pub use notes_check::{check_notes, InlineMarker, NoteId, NotesCheckReport, MAX_LISTED_MARKERS};
 pub use notes_kind::{convert_notes_kind, NotesKind};
 pub use package::Package;
 pub use paragraph_runs::{
@@ -64,6 +71,7 @@ pub use quote_style::{
     normalize_quotes, normalize_quotes_in_package, QuoteOptions, QuoteReport, QuoteStyle,
 };
 pub use rsid_strip::strip_rsids;
+pub use sanitize::{sanitize, RevisionMode, SanitizeOptions, SanitizeReport};
 pub use steps::{
     apply_steps, paragraph_texts, ParagraphFormat, RunFormat, SectionFormat, Step, StepReport,
     Target,
@@ -72,6 +80,7 @@ pub use strip_paragraph_bold::strip_paragraph_bold;
 pub use style_classify::{classify_style, SemanticClass, StyleClassification};
 pub use style_mapper::{apply_style_mapping, StyleIndex, StyleInfo, StyleMapper};
 pub use transplant::transplant_body;
+pub use typography::{typeset_text, typography_in_package, TypographyOptions, TypographyReport};
 
 use std::path::Path;
 

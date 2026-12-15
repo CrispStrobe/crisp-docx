@@ -231,6 +231,72 @@ pub fn apply_heading_inferences(
     Ok(rewritten)
 }
 
+/// Outcome of [`apply_headings_in_place`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InPlaceHeadingReport {
+    /// Paragraphs that received a built-in heading style.
+    pub applied: usize,
+    /// Inferences skipped because the paragraph sits in a table (bold
+    /// header cells are not document headings).
+    pub skipped_in_tables: usize,
+    /// Inferences skipped because the paragraph text did not match the
+    /// inference preview (defensive; should not happen).
+    pub skipped_mismatch: usize,
+}
+
+/// Apply inferred headings to the document *itself* — no blueprint: each
+/// inferred paragraph gets Word's built-in `Heading N` style (added to
+/// `styles.xml` when missing), with the same reset of direct paragraph and
+/// majority character formatting Word performs when a style is applied
+/// (so the cosmetic bold that made it look like a heading goes away).
+///
+/// Unlike [`apply_heading_inferences`], this also works for paragraphs
+/// that carry no `<w:pStyle>` yet. Paragraphs inside tables are skipped.
+/// All-or-nothing: on error the package is unchanged.
+pub fn apply_headings_in_place(
+    pkg: &mut Package,
+    inferences: &[HeadingInference],
+) -> Result<InPlaceHeadingReport> {
+    use crate::steps::{apply_steps, paragraph_texts, paragraphs_in_table, Step, Target};
+    let mut report = InPlaceHeadingReport::default();
+    if inferences.is_empty() {
+        return Ok(report);
+    }
+    let texts = paragraph_texts(pkg)?;
+    let in_table = paragraphs_in_table(pkg)?;
+    let key = |s: &str| -> String { s.chars().filter(|c| c.is_alphanumeric()).take(24).collect() };
+    let mut steps = Vec::new();
+    for inf in inferences {
+        let idx = inf.paragraph_index;
+        if in_table.get(idx).copied().unwrap_or(false) {
+            report.skipped_in_tables += 1;
+            continue;
+        }
+        let matches = texts.get(idx).is_some_and(|t| {
+            let (a, b) = (key(t), key(&inf.preview));
+            let n = a.chars().count().min(b.chars().count());
+            n > 0 && a.chars().take(n).eq(b.chars().take(n))
+        });
+        if !matches {
+            report.skipped_mismatch += 1;
+            continue;
+        }
+        steps.push(Step::Heading(
+            Target::Index {
+                paragraph: idx,
+                start: None,
+                end: None,
+            },
+            inf.heading_level.clamp(1, 9),
+        ));
+    }
+    if !steps.is_empty() {
+        apply_steps(pkg, &steps)?;
+        report.applied = steps.len();
+    }
+    Ok(report)
+}
+
 fn xml_io(err: quick_xml::Error) -> Error {
     Error::XmlParse {
         part: PART_DOCUMENT.into(),
@@ -432,6 +498,28 @@ mod tests {
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body_inner}</w:body></w:document>"#,
         )
         .into_bytes()
+    }
+
+    #[test]
+    fn in_place_apply_styles_headings_but_skips_table_cells() {
+        let body = r#"<w:p><w:r><w:rPr><w:b/><w:sz w:val="36"/></w:rPr><w:t>Big Bold Heading</w:t></w:r></w:p>
+            <w:tbl><w:tr><w:tc><w:p><w:r><w:rPr><w:b/><w:sz w:val="36"/></w:rPr><w:t>Header cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+            <w:p><w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>Some regular body text here that is sufficiently long to not be a heading.</w:t></w:r></w:p>"#;
+        let mut pkg = Package::new();
+        pkg.set_part("[Content_Types].xml", b"<Types/>".to_vec());
+        pkg.set_part(PART_DOCUMENT, doc(body));
+        pkg.set_part(
+            "word/styles.xml",
+            br#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"></w:styles>"#.to_vec(),
+        );
+        let inf = infer_heading_levels(&pkg, None).unwrap();
+        assert_eq!(inf.len(), 2);
+        let report = apply_headings_in_place(&mut pkg, &inf).unwrap();
+        assert_eq!(report.applied, 1);
+        assert_eq!(report.skipped_in_tables, 1);
+        let out = String::from_utf8(pkg.get_part(PART_DOCUMENT).unwrap().to_vec()).unwrap();
+        assert_eq!(out.matches("<w:pStyle").count(), 1);
+        assert!(out.contains(r#"<w:pStyle w:val="Heading1"/>"#));
     }
 
     #[test]

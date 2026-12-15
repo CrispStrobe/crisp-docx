@@ -60,6 +60,9 @@ Sister project to:
 | Text-anchored editing steps | `steps` | `apply-steps`: format a word/sentence (runs split, rPr in schema order), paragraph layout, replace, Word-style heading apply, insert/delete paragraphs, section margins — the quds/Word-compatible vocabulary of [`scripts/wordsteer`](scripts/wordsteer). |
 | Lossless XML tree | `xml_tree` | Random-access edits that re-serialise untouched content byte-identically. |
 | Validity check | `check` | 7-axis cargo-clean diagnostic (XML parse, rsid, paraId, rels, body shape, bookmarks, rIds). |
+| Notes consistency | `notes_check` | Missing / duplicate notes (issues); unreferenced, empty notes and leftover inline `[N]` markers (warnings). |
+| German typography | `typography` | DIN 5008 / Duden no-break spaces, en dashes, ellipsis — run formatting kept, fields / hyperlinks / code untouched. |
+| Sanitize | `sanitize` | Remove comments, accept/reject tracked changes, strip personal metadata and rsids. |
 
 ## LLM provider matrix (`crisp-docx-llm`)
 
@@ -102,7 +105,91 @@ crisp-docx transplant blueprint.docx source.docx -o out.docx
 # Turn inline [N] markers into real footnotes from a {"N": "text"} map.
 # Note text may use light markdown (*italic*, **bold**, [label](url)).
 crisp-docx inject-footnotes paper.docx --notes notes.json -o out.docx
+
+# German typesetting: "z. B." gets a narrow NBSP, "S. 12", "§ 3",
+# "10 km", "5 %" get NBSPs, "1990-1995" → "1990–1995", " - " → " – ",
+# "..." → "…". Every rule can be switched off (--no-ranges, …).
+crisp-docx typography paper.docx --lang de -o out.docx
+
+# Remove comments, accept (or reject) all tracked changes, strip
+# author/company metadata and rsids. --all = all four.
+crisp-docx sanitize paper.docx --comments --revisions accept --metadata --rsids -o out.docx
+
+# Footnote/endnote consistency (also part of `check`).
+crisp-docx notes-check paper.docx
+
+# Several steps in one pass (load once, save once, check at the end).
+crisp-docx pipeline paper.docx --preset akademie -o out.docx
+crisp-docx pipeline paper.docx --preset akademie --blueprint house-style.docx -o out.docx
+crisp-docx pipeline paper.docx --recipe recipe.json -o out.docx
 ```
+
+Without `-o`, the single-purpose commands keep their historical behaviour
+of editing the input in place; `pipeline` always needs `-o` (or
+`--dry-run`) and never overwrites the input.
+
+### Pipelines and presets
+
+`--preset akademie` runs `clean` → `infer-headings` (applies Word's
+built-in heading styles to bold, larger-than-body paragraphs; table cells
+are skipped) → `strip-paragraph-bold` → `normalize-quotes` (german) →
+`typography` (de), plus a final `transplant` into `--blueprint` when given.
+A recipe is a JSON list of stages (or `{"stages": [...]}`, at most 32):
+
+```json
+[
+  {"op": "clean", "normalize_tags": true},
+  {"op": "infer-headings"},
+  {"op": "strip-paragraph-bold"},
+  {"op": "normalize-quotes", "style": "german", "skip_singles": false},
+  {"op": "inject-footnotes", "notes": {"1": "Siehe *Kant*, S. 12."}},
+  {"op": "notes-kind", "to": "endnotes"},
+  {"op": "typography", "lang": "de", "rules": {"percent_space": true}, "abbreviation_space": "narrow"},
+  {"op": "sanitize", "comments": true, "revisions": "accept", "metadata": true, "rsids": true},
+  {"op": "transplant", "blueprint": "house-style.docx"},
+  {"op": "check"}
+]
+```
+
+`inject-footnotes` also takes `"notes_file": "notes.json"`; typography
+rules are `abbreviations`, `abbrev_numbers`, `units`, `percent_space`
+(off by default), `ranges`, `spaced_dashes`, `ellipsis`. After the last
+stage the document is checked; if the pipeline introduced an issue the
+input did not have, nothing is written (`check_failed`). Targeted edits
+(format one word, replace a sentence) are not pipeline stages — use
+`apply-steps`.
+
+### Machine contract (`--json`)
+
+Every subcommand accepts `--json` and then prints exactly one line on
+stdout — contract `crisp-docx/1`:
+
+```json
+{"ok":true,"contract":"crisp-docx/1","command":"typography","result":{"input":"in.docx","output":"out.docx","lang":"de","counts":{"abbreviations":3,"abbrev_numbers":5,"units":1,"percent_space":0,"ranges":2,"spaced_dashes":1,"ellipsis":0},"total":12,"paragraphs_changed":7,"parts":["word/document.xml"],"rules":{…},"dry_run":false},"warnings":[]}
+{"ok":false,"contract":"crisp-docx/1","command":"clean","error":{"code":"output_exists","message":"out.docx exists; pass --force to replace it","detail":{"path":"out.docx"}},"warnings":[]}
+```
+
+With `--json`, writing commands require `-o`, never write over an input
+(`output_is_input`, even with `--force`) and replace an existing output
+only with `--force` (`output_exists`). `crisp-docx version --json` lists
+the commands, pipeline ops, presets and typography rules.
+
+| Exit | Error codes |
+|---|---|
+| 0 | — |
+| 64 | `usage`, `output_required` |
+| 65 | `not_docx`, `corrupt_package`, `check_failed` |
+| 66 | `missing_input` |
+| 67 | `invalid_steps`, `step_failed`, `invalid_recipe`, `invalid_notes` |
+| 70 | `internal` |
+| 73 | `output_exists`, `output_is_input`, `output_write_failed` |
+| 75 | `limit_exceeded` (`--max-input-mb`, default 100; 1 GiB unpacked; 20 000 entries; 32 stages) |
+
+The exit codes are the same without `--json`, except that a failed
+`check` keeps its historical status 1. `check` results list issues as
+`[{"check": "rel_targets", "message": "…"}]` (check ids `xml_parse`,
+`rsids`, `para_ids`, `rel_targets`, `body_structure`, `bookmark_ids`,
+`inline_rids`, `notes`) and include the full `notes` report.
 
 ### Markdown → docx with real footnotes
 
@@ -194,6 +281,11 @@ strip_rsids("paper.docx")
 convert_notes_kind("paper.docx", NotesKind.Endnotes)
 runs = extract_paragraph_runs("paper.docx")
 print(f"{len(runs)} paragraphs, first runs: {[r.text for r in runs[0].runs[:3]]}")
+
+from crisp_docx import typography, sanitize, check_notes
+counts = typography("paper.docx", output="typeset.docx", ranges=False)
+removed = sanitize("typeset.docx", output="clean.docx", comments=True, revisions="accept", metadata=True)
+print(check_notes("clean.docx")["warnings"])
 ```
 
 ## Build matrix
@@ -214,7 +306,7 @@ CrispEmbed and CrispASR are sibling-repo path deps; clone them next to this repo
 
 ```bash
 cargo test --workspace --exclude crisp-docx-py
-# 145 tests passing (March 2026 baseline)
+# 259 tests passing (December 2026; 145 in the March 2026 baseline)
 ```
 
 Live-integration tests for the LLM providers are env-gated. Set

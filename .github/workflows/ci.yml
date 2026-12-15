@@ -19,9 +19,24 @@ name: ci
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
+      - "scripts/wordsteer/audits/**"
   pull_request:
     branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
+      - "scripts/wordsteer/audits/**"
   workflow_dispatch:
+
+# A newer push to the same branch / PR cancels the run in progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -164,13 +179,17 @@ jobs:
         working-directory: crisp-docx
         run: cargo check -p crisp-translate-cli --features ${{ matrix.features }}
 
+  # The binding is not abi3, so each Python version is a separate wheel,
+  # but the Rust code is identical across them: on pull requests one
+  # Python per OS is enough to catch build breaks; pushes to main build
+  # the full 3 x 3 matrix. The OS axis is kept everywhere.
   build-wheel:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        python-version: ["3.10", "3.11", "3.12"]
+        python-version: ${{ github.event_name == 'pull_request' && fromJSON('["3.12"]') || fromJSON('["3.10", "3.11", "3.12"]') }}
     steps:
       - uses: actions/checkout@v5
         with:
