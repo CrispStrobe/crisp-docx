@@ -71,6 +71,20 @@ pub fn quote_style_name(s: QuoteStyle) -> &'static str {
     }
 }
 
+/// Parse a quote style name (CLI value names and aliases).
+pub fn parse_quote_style(s: &str) -> Option<QuoteStyle> {
+    Some(match s {
+        "german" => QuoteStyle::German,
+        "english" => QuoteStyle::English,
+        "french" => QuoteStyle::French,
+        "swiss" => QuoteStyle::Swiss,
+        "german-guillemets" | "inverse" | "german-books" | "reversed" => {
+            QuoteStyle::GermanGuillemets
+        }
+        _ => return None,
+    })
+}
+
 /// `normalize-quotes`.
 pub fn normalize_quotes(
     pkg: &mut Package,

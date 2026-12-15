@@ -16,6 +16,7 @@
 
 mod contract;
 mod ops;
+mod pipeline;
 
 use std::path::{Path, PathBuf};
 
@@ -105,6 +106,13 @@ enum Cmd {
     /// Print main-story paragraph texts as a JSON array.
     Paragraphs(SingleFileArgs),
 
+    /// Run several transformations in one pass (load once, save once),
+    /// then a validity check. Use a named --preset or a JSON --recipe.
+    ///
+    /// Preset `akademie`: clean, infer-headings, strip-paragraph-bold,
+    /// normalize-quotes (german); transplant into --blueprint when given.
+    Pipeline(PipelineArgs),
+
     /// Print the version, the machine-contract id and the command list.
     Version,
 }
@@ -123,8 +131,30 @@ const COMMANDS: &[&str] = &[
     "check",
     "apply-steps",
     "paragraphs",
+    "pipeline",
     "version",
 ];
+
+#[derive(clap::Args)]
+struct PipelineArgs {
+    /// Input .docx (never edited in place).
+    input: PathBuf,
+    /// Output .docx.
+    #[arg(short, long, required_unless_present = "dry_run")]
+    output: Option<PathBuf>,
+    /// Named preset (`akademie`).
+    #[arg(long, conflicts_with = "recipe", required_unless_present = "recipe")]
+    preset: Option<String>,
+    /// JSON recipe file (`-` reads stdin): a list of {"op": …} stages.
+    #[arg(long, value_name = "FILE|-")]
+    recipe: Option<PathBuf>,
+    /// Blueprint .docx for the preset's final transplant stage.
+    #[arg(long, requires = "preset")]
+    blueprint: Option<PathBuf>,
+    /// Run every stage and the check, but don't write the output.
+    #[arg(long)]
+    dry_run: bool,
+}
 
 #[derive(clap::Args)]
 struct ApplyStepsArgs {
@@ -295,6 +325,7 @@ impl Cmd {
             Cmd::Check(_) => "check",
             Cmd::ApplySteps(_) => "apply-steps",
             Cmd::Paragraphs(_) => "paragraphs",
+            Cmd::Pipeline(_) => "pipeline",
             Cmd::Version => "version",
         }
     }
@@ -414,6 +445,7 @@ fn dispatch(cmd: Cmd, ctx: &mut Ctx) -> Result<Outcome, CliError> {
         Cmd::Check(args) => return cmd_check(args, ctx),
         Cmd::ApplySteps(args) => cmd_apply_steps(args, ctx)?,
         Cmd::Paragraphs(args) => cmd_paragraphs(args, ctx)?,
+        Cmd::Pipeline(args) => cmd_pipeline(args, ctx)?,
         Cmd::Version => cmd_version(ctx),
     };
     Ok(Outcome::Done(result))
@@ -428,6 +460,120 @@ fn with_io(mut result: Value, input: &Path, output: Option<&Path>) -> Value {
     result
 }
 
+fn cmd_pipeline(args: PipelineArgs, ctx: &mut Ctx) -> Result<Value, CliError> {
+    let stages = match (&args.preset, &args.recipe) {
+        (Some(name), _) => pipeline::preset(name, args.blueprint.as_deref())?,
+        (None, Some(path)) => {
+            let raw = if path.as_os_str() == "-" {
+                let mut s = String::new();
+                std::io::Read::read_to_string(&mut std::io::stdin(), &mut s).map_err(|e| {
+                    CliError::new(
+                        "missing_input",
+                        contract::EXIT_NOINPUT,
+                        format!("reading recipe from stdin: {e}"),
+                    )
+                })?;
+                s
+            } else {
+                std::fs::read_to_string(path).map_err(|e| {
+                    CliError::new(
+                        "missing_input",
+                        contract::EXIT_NOINPUT,
+                        format!("reading recipe {}: {e}", path.display()),
+                    )
+                })?
+            };
+            let doc: Value = serde_json::from_str(&raw)
+                .map_err(|e| CliError::invalid_recipe(format!("recipe is not JSON: {e}")))?;
+            pipeline::parse_recipe(&doc)?
+        }
+        (None, None) => return Err(CliError::usage("pass --preset or --recipe")),
+    };
+    let mut pkg = ctx.open(&args.input)?;
+    // The pipeline never edits in place, with or without --json.
+    let out = match &args.output {
+        Some(out) if !args.dry_run => {
+            let blueprints = pipeline::blueprints(&stages);
+            let mut inputs: Vec<&Path> = vec![&args.input];
+            inputs.extend(blueprints.iter().map(PathBuf::as_path));
+            ctx.check_output(&inputs, out)?;
+            Some(out.clone())
+        }
+        _ => None,
+    };
+    let before = ops::check(&pkg)?;
+    let summaries = pipeline::run_stages(&mut pkg, &stages, ctx)?;
+    let check = ops::check(&pkg)?;
+    let messages = |v: &Value| -> Vec<String> {
+        v["issues"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|i| i["message"].as_str().map(str::to_string))
+            .collect()
+    };
+    let old = messages(&before);
+    let introduced: Vec<Value> = check["issues"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|i| {
+            !old.iter()
+                .any(|m| Some(m.as_str()) == i["message"].as_str())
+        })
+        .cloned()
+        .collect();
+    let result = json!({
+        "input": p(&args.input),
+        "output": out.as_deref().map_or(Value::Null, p),
+        "preset": args.preset,
+        "dry_run": args.dry_run,
+        "stages": summaries,
+        "check": check,
+    });
+    for s in &summaries {
+        ctx.say(format!(
+            "{}: {}",
+            s["op"].as_str().unwrap_or_default(),
+            s["result"]
+        ));
+    }
+    if !introduced.is_empty() {
+        let mut err = CliError::new(
+            "check_failed",
+            EXIT_DATAERR,
+            format!(
+                "the pipeline result fails {} check(s) the input passed; not written",
+                introduced.len()
+            ),
+        );
+        err.detail = Some(json!({ "introduced": introduced, "pipeline": result }));
+        return Err(err);
+    }
+    let remaining = check["issues"].as_array().map_or(0, Vec::len);
+    if remaining > 0 {
+        ctx.warn(format!(
+            "{remaining} check issue(s) already present in the input remain"
+        ));
+    }
+    ctx.say(format!(
+        "check: {}",
+        if remaining == 0 {
+            "PASS"
+        } else {
+            "issues inherited from input"
+        }
+    ));
+    match &out {
+        Some(out) => {
+            ctx.save(&pkg, out)?;
+            ctx.say(format!("-> {}", out.display()));
+        }
+        None => ctx.say("not writing (--dry-run)"),
+    }
+    Ok(result)
+}
+
 fn cmd_version(ctx: &Ctx) -> Value {
     let version = env!("CARGO_PKG_VERSION");
     ctx.say(format!("crisp-docx {version} (contract {CONTRACT})"));
@@ -436,6 +582,8 @@ fn cmd_version(ctx: &Ctx) -> Value {
         "version": version,
         "contract": CONTRACT,
         "commands": COMMANDS,
+        "pipeline_ops": pipeline::OPS,
+        "presets": pipeline::PRESETS,
     })
 }
 

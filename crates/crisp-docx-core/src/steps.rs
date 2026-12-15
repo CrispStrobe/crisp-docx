@@ -146,6 +146,28 @@ pub struct StepReport {
     pub resolved: Vec<Option<(usize, usize, usize)>>,
 }
 
+/// For every main-story paragraph (same indexing as [`paragraph_texts`]):
+/// whether it sits inside a table.
+pub(crate) fn paragraphs_in_table(pkg: &Package) -> Result<Vec<bool>> {
+    let doc = load(pkg, PART_DOCUMENT)?;
+    let cx = Cx::new(&doc);
+    let body = body(&doc.root, &cx)?;
+    Ok(paragraph_paths(body, &cx)
+        .iter()
+        .map(|path| {
+            let mut e = body;
+            let mut in_table = false;
+            for &i in &path[..path.len().saturating_sub(1)] {
+                if let Node::Elem(c) = &e.children[i] {
+                    in_table |= cx.is(c, "tbl");
+                    e = c;
+                }
+            }
+            in_table
+        })
+        .collect())
+}
+
 /// Plain-text view of every main-story paragraph (the addressing view).
 pub fn paragraph_texts(pkg: &Package) -> Result<Vec<String>> {
     let doc = load(pkg, PART_DOCUMENT)?;

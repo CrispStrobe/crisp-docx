@@ -76,6 +76,9 @@ impl CliError {
     pub fn invalid_steps(message: impl Into<String>) -> Self {
         Self::new("invalid_steps", EXIT_PLAN, message)
     }
+    pub fn invalid_recipe(message: impl Into<String>) -> Self {
+        Self::new("invalid_recipe", EXIT_PLAN, message)
+    }
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new("internal", EXIT_SOFTWARE, message)
     }
