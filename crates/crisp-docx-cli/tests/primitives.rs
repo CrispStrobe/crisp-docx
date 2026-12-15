@@ -357,6 +357,6 @@ fn version_lists_new_commands_and_rules() {
         .unwrap()
         .iter()
         .any(|v| v == "sanitize"));
-    assert_eq!(res["presets"], serde_json::json!(["akademie"]));
+    assert_eq!(res["presets"], serde_json::json!(["german"]));
     assert_eq!(res["typography_rules"].as_array().unwrap().len(), 7);
 }

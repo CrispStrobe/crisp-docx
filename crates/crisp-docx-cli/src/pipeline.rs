@@ -39,7 +39,7 @@ use crate::ops;
 pub const MAX_STAGES: usize = 32;
 
 /// Named presets, as listed by `version`.
-pub const PRESETS: &[&str] = &["akademie"];
+pub const PRESETS: &[&str] = &["german"];
 
 /// Every op a recipe may use, as listed by `version`.
 pub const OPS: &[&str] = &[
@@ -105,7 +105,7 @@ impl Stage {
 /// Expand a named preset.
 pub fn preset(name: &str, blueprint: Option<&Path>) -> Result<Vec<Stage>, CliError> {
     match name {
-        "akademie" => {
+        "german" => {
             let mut stages = vec![
                 Stage::Clean {
                     normalize_tags: true,

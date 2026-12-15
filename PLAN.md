@@ -259,7 +259,7 @@ beyond `apply-steps`.
 
 - [x] `--json` envelope (`crisp-docx/1`) on every subcommand, stable error codes and sysexits exit codes, `version` subcommand.
 - [x] Output rules under `--json`: explicit `-o`, never the input, `--force` to replace. Input size / zip-bomb / stage-count limits.
-- [x] `pipeline` (recipes, `--preset akademie`, mandatory final check that refuses regressions).
+- [x] `pipeline` (recipes, `--preset german`, mandatory final check that refuses regressions).
 - [x] `typography --lang de` (seven switchable, counted rules; run formatting preserved).
 - [x] `sanitize` (comments, revisions accept/reject, metadata, rsids).
 - [x] `notes-check`, folded into `check`.
