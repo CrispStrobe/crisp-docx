@@ -120,7 +120,7 @@ For a non-LLM backend (e.g. another offline NMT engine), see how `nmt.rs` does i
 ## 6. Running tests
 
 ```bash
-# Default — no C++, ~145 tests
+# Default — no C++, ~260 tests
 cargo test --workspace --exclude crisp-docx-py
 
 # With NMT (compiles CrispASR's C++)

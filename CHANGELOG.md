@@ -3,8 +3,54 @@
 All notable changes land here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning: [SemVer](https://semver.org/).
 
-## Unreleased
+## [Unreleased]
 
+Changes since the v0.1.0 release tag. The machine contract, `pipeline`
+and the new primitives are new features, so the next tag is `v0.2.0`.
+
+### Added
+- **Machine contract `crisp-docx/1`**: global `--json` on every subcommand
+  prints one envelope line — `{"ok":true,"contract":"crisp-docx/1","command",…,"result",…,"warnings":[…]}`
+  or `{"ok":false,…,"error":{"code","message","detail"}}`. Stable exit
+  codes with and without `--json`: 64 usage, 65 `not_docx` /
+  `corrupt_package` / `check_failed`, 66 `missing_input`, 67
+  `invalid_steps` / `step_failed` / `invalid_recipe` / `invalid_notes`, 73
+  `output_exists` / `output_is_input` / `output_required` (64) /
+  `output_write_failed`, 75 `limit_exceeded`, 70 `internal`. With `--json`
+  a writing command needs an explicit `-o`, never writes over an input and
+  replaces an existing output only with `--force`. Inputs are capped
+  (`--max-input-mb`, default 100; 1 GiB unpacked; 20 000 zip entries).
+  Results carry counts; `check` issues come back as `[{check, message}]`
+  (core: `CheckReport::findings`).
+- **`version`** subcommand: version, contract id, commands, pipeline ops,
+  presets and typography rules.
+- **`pipeline`** subcommand: load once, run stages in memory, check, save
+  once. Stages: `clean`, `infer-headings`, `strip-paragraph-bold`,
+  `normalize-quotes`, `inject-footnotes`, `notes-kind`, `typography`,
+  `sanitize`, `transplant`, `check`, from a JSON `--recipe FILE|-` or the
+  `--preset akademie` (clean → infer-headings → strip-paragraph-bold →
+  normalize-quotes german → typography de, + transplant with
+  `--blueprint`). A result that fails a check the input passed is not
+  written.
+- **German typography** (core `typography_in_package` / `typeset_text`,
+  CLI `typography --lang de`): no-break spaces in "z. B." (narrow),
+  "S. 12", "§ 3", "10 km", "5 %"; en dashes in numeric ranges and spaced
+  dashes; "…". Run formatting preserved; patterns split across runs are
+  found; fields, hyperlinks, code and URL-like tokens are never touched;
+  ISBNs, phone numbers, dates and compounds keep their hyphen. Each rule
+  can be switched off and is counted.
+- **`sanitize`** (core `sanitize`): remove comments (anchors, parts, rels,
+  content types), accept or reject all tracked changes (runs, moves,
+  property changes, paragraph marks, table rows), remove personal
+  metadata (creator, lastModifiedBy, Company, Manager, Template, attached
+  template, people.xml) and rsids.
+- **`notes-check`** (core `check_notes`, also part of `check` as check id
+  `notes`): references to missing notes and duplicate ids are issues;
+  unreferenced, multiply referenced and empty notes and inline `[N]` /
+  `[^N]` markers left in the text are warnings.
+- core: `apply_headings_in_place` — apply inferred headings to the
+  document itself with Word's built-in heading styles (table cells skipped).
+- Python: `typography()`, `sanitize()`, `check_notes()`.
 - core: `steps` — text-anchored editing steps on the main story
   (`runFormat`, `paragraphFormat`, `replaceText`, `heading`,
   `paragraphInsert`, `paragraphDelete`, `sectionFormat`). Runs are split at
@@ -16,14 +62,6 @@ versioning: [SemVer](https://semver.org/).
 - scripts/wordsteer: one recipe vocabulary for Word (AppleScript), quds,
   crisp-docx and the legacy .doc parser, plus corpus round-trip and task
   audits with a semantic comparator.
-
-## [Unreleased]
-
-Changes since v0.1.0 release tag — will roll into `0.1.1` or `0.2.0`
-depending on whether the Provider trait change counts as breaking
-for any downstream.
-
-### Added
 - **Quotation-mark unifier** (`crisp-docx-core` module `quote_style` + `crisp-docx normalize-quotes` CLI): rewrites every quotation mark across `document.xml` / `footnotes.xml` / `endnotes.xml` to one national style — German `„…“`, English `“…”`, French `« … »` (narrow no-break inner spacing), Swiss `«…»` (no spacing), and inward German guillemets `»…«` / `›…‹` (the reverse of French — `--style german-guillemets`, aliases `inverse` / `reversed`). Open vs. close is inferred from context (not the ambiguous glyph) and threaded across runs; apostrophes (`l'homme`, `Cusanus'`) are preserved; `--skip-singles` limits it to double quotes. Converting away from French strips guillemet inner spacing.
 - **Formatting-aware footnote injection**: `inject_footnotes` now parses note text as light inline markdown (new `crisp-docx-core` module `inline_md`). `*italic*` / `**bold**` become real `<w:i/>` / `<w:b/>` runs, and `[label](url)` / angle / bare URLs become `<w:hyperlink>`s backed by a generated `word/_rels/footnotes.xml.rels` — previously the note body was emitted as one literal `<w:t>`, so the markdown reached Word verbatim. Underscores are left literal by design.
 - `scripts/md-footnotes-to-docx.py` — convert markdown that uses bare `[N]` / `[N] text` footnotes (not pandoc `[^N]`) into a `.docx` with real page-bottom Word footnotes, preserving inline note formatting via pandoc.
@@ -31,7 +69,16 @@ for any downstream.
 - `Language` struct with `name` + `code` fields. Parses from either a human-readable name (`"German"`) or an ISO-639-1 code (`"de"`); unknown inputs pass through. LLM-backed providers consume `.name` in prompts; NMT backends consume `.code` against the model. Replaces the free-form `&str` lang args at the `Provider::translate` trait boundary.
 - `crisp-translate-cli`: split `--features align` into independent `align` (CrispEmbed encoder) + `nmt` (CrispASR offline NMT) + `full` (both). Users can build only what they need.
 
+### Changed
+- CLI errors exit with the sysexits codes above instead of 1 (a failed
+  `check` without `--json` still exits 1).
+- Releases publish `SHA256SUMS` (was `sha256sums.txt`); CI cancels
+  superseded runs, skips docs-only changes and builds one Python per OS
+  for PR wheels.
+
 ### Fixed
+- `apply-steps` rejected the documented `numbered` key of the `list` op.
+- release.yml: the checksum job ran `gh` without a checkout or `GH_REPO`.
 - **crisp-translate-cli concurrency bug**: `buffer_unordered` scrambled paragraph order in the output docx. Switched to `buffered(N)` which preserves input order at the same throughput. Surfaced by inspecting v0.2 output vs v0.1 — paragraph #2 in v0.1 was the source's paragraph #4, etc.
 
 ### Verified live (May 2026)

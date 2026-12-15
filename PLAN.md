@@ -245,8 +245,26 @@ Out of original scope but landed naturally:
 - [x] PUBLISH.md checklist with the exact two-command crates.io publish flow.
 - [x] Cargo.toml metadata audit — every crate has description / keywords / categories; sibling-dep crates explicitly `publish = false`.
 - [ ] **Actually run `cargo publish -p crisp-docx-core` then `crisp-docx-cli`.** Needs the user's crates.io token (skipped from the agent session).
-- [ ] **Tag `v0.1.0` and trigger the release.yml binaries job** so `curl -L | sh` installs work.
+- [x] Tag `v0.1.0` (exists).
+- [x] release.yml publishes `SHA256SUMS` for every release asset (binaries, wheels); the checksum job no longer depends on a checkout (`GH_REPO`).
+- [x] CI: concurrency (superseded runs cancelled), docs-only changes skipped, PR wheels on one Python per OS (full 3 × 3 on main).
+- [ ] **Tag `v0.2.0`** after the contract/pipeline PR merges: bump `workspace.package.version` and the `version = "0.1.0"` path-dep pins to `0.2.0`, rename `## [Unreleased]` in CHANGELOG.md to `## [0.2.0] — <date>`, then `git tag v0.2.0 && git push origin v0.2.0` (release.yml extracts the CHANGELOG section as the release notes).
 - [ ] **Upload Python wheel to PyPI** — extend `build-wheel` CI to push to PyPI on tag.
+
+### ✅ Phase I — Machine contract and publishing pipeline *(2026-12)*
+
+crisp-docx is the scholarly/publishing pipeline for DOCX; generic
+multi-format editing belongs to CrispOffice. No second edit vocabulary
+beyond `apply-steps`.
+
+- [x] `--json` envelope (`crisp-docx/1`) on every subcommand, stable error codes and sysexits exit codes, `version` subcommand.
+- [x] Output rules under `--json`: explicit `-o`, never the input, `--force` to replace. Input size / zip-bomb / stage-count limits.
+- [x] `pipeline` (recipes, `--preset akademie`, mandatory final check that refuses regressions).
+- [x] `typography --lang de` (seven switchable, counted rules; run formatting preserved).
+- [x] `sanitize` (comments, revisions accept/reject, metadata, rsids).
+- [x] `notes-check`, folded into `check`.
+- [ ] Open the sanitize/typography output of a real tracked-changes corpus in Word (wordsteer audit) — only `check` and unit fixtures so far.
+- [ ] Typography for other languages (`--lang en|fr`) if a consumer asks.
 
 ---
 

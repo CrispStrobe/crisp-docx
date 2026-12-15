@@ -9,6 +9,11 @@
 //! - `apply-steps` — run text-anchored editing steps (the wordsteer /
 //!   quds `office_steps` vocabulary) on the main story.
 //! - `paragraphs` — print the main-story paragraph texts used for addressing.
+//! - `pipeline` — several document-wide transformations in one pass
+//!   (`--preset akademie` or a JSON `--recipe`), checked before saving.
+//! - `typography` — German typesetting (no-break spaces, en dashes, …).
+//! - `sanitize` — remove comments, resolve tracked changes, strip metadata.
+//! - `notes-check` — footnote/endnote consistency.
 //! - `version` — version, contract id and command list.
 //!
 //! Every subcommand accepts `--json`: the result is then printed as one
