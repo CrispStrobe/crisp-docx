@@ -9,7 +9,7 @@ const LONG: &str = "Dies ist ein ganz normaler Absatz mit genug Text, damit er n
 /// A document that looks like an RTF→docx conversion: a bold 16pt
 /// heading without a style, whole-paragraph bold body text, straight
 /// quotes and rsid attributes.
-fn akademie_fixture(path: &std::path::Path) {
+fn german_fixture(path: &std::path::Path) {
     let body = format!(
         r#"<w:p w:rsidR="00112233"><w:r><w:rPr><w:b/><w:sz w:val="32"/></w:rPr><w:t>Einleitung</w:t></w:r></w:p><w:p w:rsidR="00112233"><w:r w:rsidR="00445566"><w:rPr><w:b/><w:sz w:val="24"/></w:rPr><w:t xml:space="preserve">{LONG}</w:t></w:r></w:p><w:p><w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t xml:space="preserve">{LONG}</w:t></w:r></w:p>"#
     );
@@ -17,11 +17,11 @@ fn akademie_fixture(path: &std::path::Path) {
 }
 
 #[test]
-fn akademie_preset_end_to_end() {
-    let dir = scratch("akademie");
+fn german_preset_end_to_end() {
+    let dir = scratch("german");
     let input = dir.join("in.docx");
     let out = dir.join("out.docx");
-    akademie_fixture(&input);
+    german_fixture(&input);
     let before = std::fs::read(&input).unwrap();
 
     let r = run(&[
@@ -30,7 +30,7 @@ fn akademie_preset_end_to_end() {
         "-o",
         s(&out),
         "--preset",
-        "akademie",
+        "german",
         "--json",
     ]);
     assert_eq!(r.code, 0, "{} {}", r.stdout, r.stderr);
@@ -38,7 +38,7 @@ fn akademie_preset_end_to_end() {
     assert_eq!(env["ok"], true);
     assert_eq!(env["command"], "pipeline");
     let res = &env["result"];
-    assert_eq!(res["preset"], "akademie");
+    assert_eq!(res["preset"], "german");
     let ops: Vec<&str> = res["stages"]
         .as_array()
         .unwrap()
@@ -108,8 +108,8 @@ fn akademie_preset_end_to_end() {
 fn pipeline_human_mode_reports_stages() {
     let dir = scratch("human");
     let input = dir.join("in.docx");
-    akademie_fixture(&input);
-    let r = run(&["pipeline", s(&input), "--preset", "akademie", "--dry-run"]);
+    german_fixture(&input);
+    let r = run(&["pipeline", s(&input), "--preset", "german", "--dry-run"]);
     assert_eq!(r.code, 0, "{}", r.stderr);
     assert!(r.stdout.contains("clean: "));
     assert!(r.stdout.contains("check: PASS"));
@@ -223,7 +223,7 @@ fn pipeline_refuses_existing_output_even_without_json() {
     let out = dir.join("out.docx");
     simple_docx(&input, "x");
     std::fs::write(&out, b"keep").unwrap();
-    let r = run(&["pipeline", s(&input), "-o", s(&out), "--preset", "akademie"]);
+    let r = run(&["pipeline", s(&input), "-o", s(&out), "--preset", "german"]);
     assert_eq!(r.code, 73);
     assert_eq!(std::fs::read(&out).unwrap(), b"keep");
     let r = run(&[
@@ -232,7 +232,7 @@ fn pipeline_refuses_existing_output_even_without_json() {
         "-o",
         s(&input),
         "--preset",
-        "akademie",
+        "german",
         "--force",
     ]);
     assert_eq!(r.code, 73, "output == input is refused even with --force");
@@ -271,7 +271,7 @@ fn stage_failure_names_the_stage() {
 fn preset_with_blueprint_transplants_last() {
     let dir = scratch("blueprint");
     let input = dir.join("in.docx");
-    akademie_fixture(&input);
+    german_fixture(&input);
     let bp = dir.join("bp.docx");
     write_docx(&bp, r#"<w:p><w:r><w:t>Vorlage</w:t></w:r></w:p>"#, &[]);
     let out = dir.join("out.docx");
@@ -281,7 +281,7 @@ fn preset_with_blueprint_transplants_last() {
         "-o",
         s(&out),
         "--preset",
-        "akademie",
+        "german",
         "--blueprint",
         s(&bp),
         "--json",

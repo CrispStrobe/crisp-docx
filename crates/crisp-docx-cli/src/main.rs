@@ -10,7 +10,7 @@
 //!   quds `office_steps` vocabulary) on the main story.
 //! - `paragraphs` — print the main-story paragraph texts used for addressing.
 //! - `pipeline` — several document-wide transformations in one pass
-//!   (`--preset akademie` or a JSON `--recipe`), checked before saving.
+//!   (`--preset german` or a JSON `--recipe`), checked before saving.
 //! - `typography` — German typesetting (no-break spaces, en dashes, …).
 //! - `sanitize` — remove comments, resolve tracked changes, strip metadata.
 //! - `notes-check` — footnote/endnote consistency.
@@ -114,7 +114,7 @@ enum Cmd {
     /// Run several transformations in one pass (load once, save once),
     /// then a validity check. Use a named --preset or a JSON --recipe.
     ///
-    /// Preset `akademie`: clean, infer-headings, strip-paragraph-bold,
+    /// Preset `german`: clean, infer-headings, strip-paragraph-bold,
     /// normalize-quotes (german); transplant into --blueprint when given.
     Pipeline(PipelineArgs),
 
@@ -166,7 +166,7 @@ struct PipelineArgs {
     /// Output .docx.
     #[arg(short, long, required_unless_present = "dry_run")]
     output: Option<PathBuf>,
-    /// Named preset (`akademie`).
+    /// Named preset (`german`).
     #[arg(long, conflicts_with = "recipe", required_unless_present = "recipe")]
     preset: Option<String>,
     /// JSON recipe file (`-` reads stdin): a list of {"op": …} stages.

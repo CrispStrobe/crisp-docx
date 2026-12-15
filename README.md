@@ -119,8 +119,8 @@ crisp-docx sanitize paper.docx --comments --revisions accept --metadata --rsids 
 crisp-docx notes-check paper.docx
 
 # Several steps in one pass (load once, save once, check at the end).
-crisp-docx pipeline paper.docx --preset akademie -o out.docx
-crisp-docx pipeline paper.docx --preset akademie --blueprint house-style.docx -o out.docx
+crisp-docx pipeline paper.docx --preset german -o out.docx
+crisp-docx pipeline paper.docx --preset german --blueprint house-style.docx -o out.docx
 crisp-docx pipeline paper.docx --recipe recipe.json -o out.docx
 ```
 
@@ -130,7 +130,7 @@ of editing the input in place; `pipeline` always needs `-o` (or
 
 ### Pipelines and presets
 
-`--preset akademie` runs `clean` → `infer-headings` (applies Word's
+`--preset german` runs `clean` → `infer-headings` (applies Word's
 built-in heading styles to bold, larger-than-body paragraphs; table cells
 are skipped) → `strip-paragraph-bold` → `normalize-quotes` (german) →
 `typography` (de), plus a final `transplant` into `--blueprint` when given.

@@ -722,7 +722,7 @@ mod tests {
         );
         p.set_part(
             PART_APP,
-            br#"<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Template>Normal.dotm</Template><Company>Akademie</Company><Pages>1</Pages></Properties>"#.to_vec(),
+            br#"<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Template>Normal.dotm</Template><Company>Example GmbH</Company><Pages>1</Pages></Properties>"#.to_vec(),
         );
         p
     }
@@ -874,7 +874,7 @@ mod tests {
         let core = String::from_utf8(p.get_part(PART_CORE).unwrap().to_vec()).unwrap();
         assert!(core.contains("Titel") && !core.contains("Muster"));
         let app = String::from_utf8(p.get_part(PART_APP).unwrap().to_vec()).unwrap();
-        assert!(app.contains("<Pages>1</Pages>") && !app.contains("Akademie"));
+        assert!(app.contains("<Pages>1</Pages>") && !app.contains("Example GmbH"));
         let settings = String::from_utf8(p.get_part(PART_SETTINGS).unwrap().to_vec()).unwrap();
         assert!(!settings.contains("attachedTemplate"));
         let srels = String::from_utf8(p.get_part(PART_SETTINGS_RELS).unwrap().to_vec()).unwrap();

@@ -28,7 +28,7 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
   once. Stages: `clean`, `infer-headings`, `strip-paragraph-bold`,
   `normalize-quotes`, `inject-footnotes`, `notes-kind`, `typography`,
   `sanitize`, `transplant`, `check`, from a JSON `--recipe FILE|-` or the
-  `--preset akademie` (clean → infer-headings → strip-paragraph-bold →
+  `--preset german` (clean → infer-headings → strip-paragraph-bold →
   normalize-quotes german → typography de, + transplant with
   `--blueprint`). A result that fails a check the input passed is not
   written.
