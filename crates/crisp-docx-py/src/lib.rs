@@ -25,6 +25,10 @@ use crisp_docx_core::{
     strip_paragraph_bold as core_unbold, strip_rsids as core_strip,
     transplant_body as core_transplant, NotesKind, StyleIndex, StyleMapper,
 };
+use crisp_docx_core::{
+    check_notes as core_check_notes, sanitize as core_sanitize,
+    typography_in_package as core_typography, RevisionMode, SanitizeOptions, TypographyOptions,
+};
 
 #[pyclass(eq, eq_int)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -309,6 +313,126 @@ fn check_package(path: PathBuf) -> PyResult<(bool, Vec<String>, Vec<String>)> {
     Ok((r.is_clean(), r.ok, r.issues))
 }
 
+/// German typesetting (no-break spaces in abbreviations / before numbers
+/// and units, en dashes in ranges and spaced dashes, `…`). Returns a dict
+/// of counts per rule plus `total` and `paragraphs_changed`. If `output`
+/// is omitted, the input file is edited in place.
+#[pyfunction]
+#[pyo3(signature = (
+    path, output=None, abbreviations=true, abbrev_numbers=true, units=true,
+    percent_space=false, ranges=true, spaced_dashes=true, ellipsis=true,
+    narrow_abbreviation_space=true
+))]
+#[allow(clippy::too_many_arguments)]
+fn typography(
+    py: Python<'_>,
+    path: PathBuf,
+    output: Option<PathBuf>,
+    abbreviations: bool,
+    abbrev_numbers: bool,
+    units: bool,
+    percent_space: bool,
+    ranges: bool,
+    spaced_dashes: bool,
+    ellipsis: bool,
+    narrow_abbreviation_space: bool,
+) -> PyResult<PyObject> {
+    let opts = TypographyOptions {
+        abbreviations,
+        abbrev_numbers,
+        units,
+        percent_space,
+        ranges,
+        spaced_dashes,
+        ellipsis,
+        narrow_abbreviation_space,
+    };
+    let mut pkg = open(&path).map_err(map_err)?;
+    let r = core_typography(&mut pkg, &opts).map_err(map_err)?;
+    save(&pkg, output.unwrap_or(path)).map_err(map_err)?;
+    let d = pyo3::types::PyDict::new_bound(py);
+    d.set_item("abbreviations", r.abbreviations)?;
+    d.set_item("abbrev_numbers", r.abbrev_numbers)?;
+    d.set_item("units", r.units)?;
+    d.set_item("percent_space", r.percent_space)?;
+    d.set_item("ranges", r.ranges)?;
+    d.set_item("spaced_dashes", r.spaced_dashes)?;
+    d.set_item("ellipsis", r.ellipses)?;
+    d.set_item("total", r.total())?;
+    d.set_item("paragraphs_changed", r.paragraphs_changed)?;
+    d.set_item("parts", r.parts)?;
+    Ok(d.into())
+}
+
+/// Remove comments, resolve tracked changes (`revisions="accept"` or
+/// `"reject"`), strip metadata and rsids. Returns a dict of what was
+/// removed. If `output` is omitted, the input file is edited in place.
+#[pyfunction]
+#[pyo3(signature = (path, output=None, comments=false, revisions=None, metadata=false, rsids=false))]
+fn sanitize(
+    py: Python<'_>,
+    path: PathBuf,
+    output: Option<PathBuf>,
+    comments: bool,
+    revisions: Option<&str>,
+    metadata: bool,
+    rsids: bool,
+) -> PyResult<PyObject> {
+    let revisions = match revisions {
+        None => None,
+        Some("accept") => Some(RevisionMode::Accept),
+        Some("reject") => Some(RevisionMode::Reject),
+        Some(other) => {
+            return Err(PyValueError::new_err(format!(
+                "revisions must be 'accept' or 'reject', not {other:?}"
+            )))
+        }
+    };
+    let opts = SanitizeOptions {
+        comments,
+        revisions,
+        metadata,
+        rsids,
+    };
+    let mut pkg = open(&path).map_err(map_err)?;
+    let r = core_sanitize(&mut pkg, &opts).map_err(map_err)?;
+    save(&pkg, output.unwrap_or(path)).map_err(map_err)?;
+    let d = pyo3::types::PyDict::new_bound(py);
+    d.set_item("comments_removed", r.comments_removed)?;
+    d.set_item("comment_anchors_removed", r.comment_anchors_removed)?;
+    d.set_item("insertions", r.insertions)?;
+    d.set_item("deletions", r.deletions)?;
+    d.set_item("moves", r.moves)?;
+    d.set_item("property_changes", r.property_changes)?;
+    d.set_item("paragraph_marks", r.paragraph_marks)?;
+    d.set_item("paragraphs_merged", r.paragraphs_merged)?;
+    d.set_item("rows_removed", r.rows_removed)?;
+    d.set_item("metadata_removed", r.metadata_removed)?;
+    d.set_item("rsid_attrs_removed", r.rsid_attrs_removed)?;
+    d.set_item("parts_removed", r.parts_removed)?;
+    Ok(d.into())
+}
+
+/// Footnote/endnote consistency. Returns a dict with `issues` (references
+/// to missing notes, duplicate ids) and `warnings` (unreferenced / empty
+/// notes, inline `[N]` markers left in the text) as lists of strings,
+/// plus the note and reference counts.
+#[pyfunction]
+fn check_notes(py: Python<'_>, path: PathBuf) -> PyResult<PyObject> {
+    let pkg = open(&path).map_err(map_err)?;
+    let r = core_check_notes(&pkg).map_err(map_err)?;
+    let d = pyo3::types::PyDict::new_bound(py);
+    d.set_item("clean", r.issue_count() == 0)?;
+    d.set_item("footnotes", r.footnotes)?;
+    d.set_item("endnotes", r.endnotes)?;
+    d.set_item("footnote_references", r.footnote_references)?;
+    d.set_item("endnote_references", r.endnote_references)?;
+    d.set_item("unmatched_marker_count", r.unmatched_marker_count)?;
+    d.set_item("issues", r.issue_lines())?;
+    d.set_item("warnings", r.warning_lines())?;
+    Ok(d.into())
+}
+
 /// `crisp_docx` Python module.
 #[pymodule]
 fn crisp_docx(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -325,5 +449,8 @@ fn crisp_docx(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(apply_style_mapping, m)?)?;
     m.add_function(wrap_pyfunction!(infer_heading_levels, m)?)?;
     m.add_function(wrap_pyfunction!(check_package, m)?)?;
+    m.add_function(wrap_pyfunction!(typography, m)?)?;
+    m.add_function(wrap_pyfunction!(sanitize, m)?)?;
+    m.add_function(wrap_pyfunction!(check_notes, m)?)?;
     Ok(())
 }

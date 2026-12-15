@@ -12,6 +12,8 @@
 //!   {"op": "normalize-quotes", "style": "german", "skip_singles": false},
 //!   {"op": "inject-footnotes", "notes": {"1": "Text"}},
 //!   {"op": "notes-kind", "to": "endnotes"},
+//!   {"op": "typography", "lang": "de", "rules": {"ranges": false}},
+//!   {"op": "sanitize", "comments": true, "revisions": "accept", "metadata": true, "rsids": true},
 //!   {"op": "transplant", "blueprint": "house-style.docx"},
 //!   {"op": "check"}
 //! ]
@@ -26,6 +28,7 @@ use std::path::{Path, PathBuf};
 
 use crisp_docx_core::{
     apply_headings_in_place, infer_heading_levels, transplant_body, NotesKind, Package, QuoteStyle,
+    SanitizeOptions, TypographyOptions,
 };
 use serde_json::{json, Map, Value};
 
@@ -46,6 +49,8 @@ pub const OPS: &[&str] = &[
     "normalize-quotes",
     "inject-footnotes",
     "notes-kind",
+    "typography",
+    "sanitize",
     "transplant",
     "check",
 ];
@@ -68,6 +73,12 @@ pub enum Stage {
     NotesKind {
         to: NotesKind,
     },
+    Typography {
+        opts: TypographyOptions,
+    },
+    Sanitize {
+        opts: SanitizeOptions,
+    },
     Transplant {
         blueprint: PathBuf,
     },
@@ -83,6 +94,8 @@ impl Stage {
             Stage::NormalizeQuotes { .. } => "normalize-quotes",
             Stage::InjectFootnotes { .. } => "inject-footnotes",
             Stage::NotesKind { .. } => "notes-kind",
+            Stage::Typography { .. } => "typography",
+            Stage::Sanitize { .. } => "sanitize",
             Stage::Transplant { .. } => "transplant",
             Stage::Check => "check",
         }
@@ -102,6 +115,9 @@ pub fn preset(name: &str, blueprint: Option<&Path>) -> Result<Vec<Stage>, CliErr
                 Stage::NormalizeQuotes {
                     style: QuoteStyle::German,
                     skip_singles: false,
+                },
+                Stage::Typography {
+                    opts: TypographyOptions::default(),
                 },
             ];
             if let Some(bp) = blueprint {
@@ -163,6 +179,8 @@ fn parse_stage(v: &Value) -> Result<Stage, String> {
         "normalize-quotes" => &["style", "skip_singles"],
         "inject-footnotes" => &["notes", "notes_file"],
         "notes-kind" => &["to"],
+        "typography" => &["lang", "rules", "abbreviation_space"],
+        "sanitize" => &["comments", "revisions", "metadata", "rsids"],
         "transplant" => &["blueprint"],
         other => return Err(format!("unknown op {other:?} (known: {})", OPS.join(", "))),
     };
@@ -225,6 +243,57 @@ fn parse_stage(v: &Value) -> Result<Stage, String> {
                 }
             },
         },
+        "typography" => {
+            let lang = string("lang")?.unwrap_or("de");
+            if lang != "de" {
+                return Err(format!(
+                    "typography supports lang \"de\" only, not {lang:?}"
+                ));
+            }
+            let mut opts = TypographyOptions::default();
+            if let Some(rules) = o.get("rules") {
+                let rules = rules
+                    .as_object()
+                    .ok_or("\"rules\" must be an object of rule: true|false")?;
+                for (rule, on) in rules {
+                    let on = on
+                        .as_bool()
+                        .ok_or_else(|| format!("rule {rule:?} must be true or false"))?;
+                    ops::set_typography_rule(&mut opts, rule, on)?;
+                }
+            }
+            match string("abbreviation_space")? {
+                None | Some("narrow") => {}
+                Some("nbsp") => opts.narrow_abbreviation_space = false,
+                Some(other) => {
+                    return Err(format!(
+                        "abbreviation_space must be narrow or nbsp, not {other:?}"
+                    ))
+                }
+            }
+            Stage::Typography { opts }
+        }
+        "sanitize" => {
+            let revisions = match string("revisions")? {
+                None => None,
+                Some(m) => Some(
+                    ops::parse_revision_mode(m)
+                        .ok_or_else(|| format!("revisions must be accept or reject, not {m:?}"))?,
+                ),
+            };
+            let opts = SanitizeOptions {
+                comments: flag("comments")?.unwrap_or(false),
+                revisions,
+                metadata: flag("metadata")?.unwrap_or(false),
+                rsids: flag("rsids")?.unwrap_or(false),
+            };
+            if opts == SanitizeOptions::default() {
+                return Err(
+                    "sanitize needs at least one of comments, revisions, metadata, rsids".into(),
+                );
+            }
+            Stage::Sanitize { opts }
+        }
         "transplant" => Stage::Transplant {
             blueprint: PathBuf::from(string("blueprint")?.ok_or("transplant needs \"blueprint\"")?),
         },
@@ -290,6 +359,8 @@ fn run_stage(pkg: &mut Package, stage: &Stage, ctx: &mut Ctx) -> Result<Value, C
         } => ops::normalize_quotes(pkg, *style, *skip_singles),
         Stage::InjectFootnotes { notes } => ops::inject(pkg, notes, ctx),
         Stage::NotesKind { to } => ops::notes_kind(pkg, *to),
+        Stage::Typography { opts } => ops::typography(pkg, opts),
+        Stage::Sanitize { opts } => ops::sanitize(pkg, opts),
         Stage::Transplant { blueprint } => {
             let mut bp = ctx.open(blueprint)?;
             transplant_body(&mut bp, pkg).map_err(|e| core_err(e, Phase::Op, None))?;

@@ -5,9 +5,10 @@
 use std::collections::BTreeMap;
 
 use crisp_docx_core::{
-    check_package, convert_notes_kind, inject_footnotes, normalize_quotes_in_package,
-    normalize_tags, strip_paragraph_bold, strip_rsids, NotesKind, Package, QuoteOptions,
-    QuoteStyle,
+    check_notes, check_package, convert_notes_kind, inject_footnotes, normalize_quotes_in_package,
+    normalize_tags, sanitize as core_sanitize, strip_paragraph_bold, strip_rsids,
+    typography_in_package, NoteId, NotesKind, Package, QuoteOptions, QuoteStyle, RevisionMode,
+    SanitizeOptions, TypographyOptions,
 };
 use serde_json::{json, Value};
 
@@ -159,17 +160,187 @@ pub fn unbold(pkg: &mut Package) -> Result<Value, CliError> {
     Ok(json!({ "paragraphs_unbolded": n }))
 }
 
-/// `check` as JSON: `{clean, ok, issues:[{check,message}]}`.
+/// `check` as JSON: `{clean, ok, issues:[{check,message}], notes}`. The
+/// seven package checks plus the note-consistency issues (check `notes`);
+/// note warnings are listed under `notes.warnings`.
 pub fn check(pkg: &Package) -> Result<Value, CliError> {
     let report = check_package(pkg).map_err(op_err)?;
-    let issues: Vec<Value> = report
+    let mut issues: Vec<Value> = report
         .findings
         .iter()
         .map(|f| json!({ "check": f.check, "message": f.message }))
         .collect();
+    let notes = check_notes(pkg).map_err(op_err)?;
+    issues.extend(
+        notes
+            .issue_lines()
+            .into_iter()
+            .map(|m| json!({ "check": "notes", "message": m })),
+    );
     Ok(json!({
-        "clean": report.is_clean(),
+        "clean": issues.is_empty(),
         "ok": report.ok,
         "issues": issues,
+        "notes": notes_value(&notes),
     }))
+}
+
+fn note_ids(ids: &[NoteId]) -> Value {
+    Value::Array(
+        ids.iter()
+            .map(|n| json!({ "kind": n.kind, "id": n.id }))
+            .collect(),
+    )
+}
+
+/// `notes-check` result object.
+pub fn notes_value(r: &crisp_docx_core::NotesCheckReport) -> Value {
+    json!({
+        "clean": r.issue_count() == 0,
+        "footnotes": r.footnotes,
+        "endnotes": r.endnotes,
+        "footnote_references": r.footnote_references,
+        "endnote_references": r.endnote_references,
+        "missing": note_ids(&r.missing),
+        "duplicate_ids": note_ids(&r.duplicate_ids),
+        "unreferenced": note_ids(&r.unreferenced),
+        "multiply_referenced": note_ids(&r.multiply_referenced),
+        "empty": note_ids(&r.empty),
+        "unmatched_marker_count": r.unmatched_marker_count,
+        "unmatched_markers": r.unmatched_markers.iter().map(|m| json!({
+            "marker": m.marker,
+            "paragraph": m.paragraph,
+        })).collect::<Vec<_>>(),
+        "issues": r.issue_lines(),
+        "warnings": r.warning_lines(),
+    })
+}
+
+/// `notes-check`.
+pub fn notes(pkg: &Package) -> Result<Value, CliError> {
+    Ok(notes_value(&check_notes(pkg).map_err(op_err)?))
+}
+
+/// Typography rule names (recipe `rules` keys, `version` listing).
+pub const TYPOGRAPHY_RULES: &[&str] = &[
+    "abbreviations",
+    "abbrev_numbers",
+    "units",
+    "percent_space",
+    "ranges",
+    "spaced_dashes",
+    "ellipsis",
+];
+
+/// Switch one typography rule by name.
+pub fn set_typography_rule(o: &mut TypographyOptions, rule: &str, on: bool) -> Result<(), String> {
+    match rule {
+        "abbreviations" => o.abbreviations = on,
+        "abbrev_numbers" => o.abbrev_numbers = on,
+        "units" => o.units = on,
+        "percent_space" => o.percent_space = on,
+        "ranges" => o.ranges = on,
+        "spaced_dashes" => o.spaced_dashes = on,
+        "ellipsis" => o.ellipsis = on,
+        other => {
+            return Err(format!(
+                "unknown typography rule {other:?} (known: {})",
+                TYPOGRAPHY_RULES.join(", ")
+            ))
+        }
+    }
+    Ok(())
+}
+
+/// `typography` (German).
+pub fn typography(pkg: &mut Package, opts: &TypographyOptions) -> Result<Value, CliError> {
+    let r = typography_in_package(pkg, opts).map_err(op_err)?;
+    Ok(json!({
+        "lang": "de",
+        "rules": {
+            "abbreviations": opts.abbreviations,
+            "abbrev_numbers": opts.abbrev_numbers,
+            "units": opts.units,
+            "percent_space": opts.percent_space,
+            "ranges": opts.ranges,
+            "spaced_dashes": opts.spaced_dashes,
+            "ellipsis": opts.ellipsis,
+            "abbreviation_space": if opts.narrow_abbreviation_space { "narrow" } else { "nbsp" },
+        },
+        "counts": {
+            "abbreviations": r.abbreviations,
+            "abbrev_numbers": r.abbrev_numbers,
+            "units": r.units,
+            "percent_space": r.percent_space,
+            "ranges": r.ranges,
+            "spaced_dashes": r.spaced_dashes,
+            "ellipsis": r.ellipses,
+        },
+        "total": r.total(),
+        "paragraphs_changed": r.paragraphs_changed,
+        "parts": r.parts,
+    }))
+}
+
+/// Parse `accept` / `reject`.
+pub fn parse_revision_mode(s: &str) -> Option<RevisionMode> {
+    match s {
+        "accept" => Some(RevisionMode::Accept),
+        "reject" => Some(RevisionMode::Reject),
+        _ => None,
+    }
+}
+
+/// `sanitize`.
+pub fn sanitize(pkg: &mut Package, opts: &SanitizeOptions) -> Result<Value, CliError> {
+    let r = core_sanitize(pkg, opts).map_err(op_err)?;
+    let comments = opts.comments.then(|| {
+        json!({
+            "removed": r.comments_removed,
+            "anchors_removed": r.comment_anchors_removed,
+        })
+    });
+    let revisions = opts.revisions.map(|mode| {
+        json!({
+            "mode": match mode { RevisionMode::Accept => "accept", RevisionMode::Reject => "reject" },
+            "insertions": r.insertions,
+            "deletions": r.deletions,
+            "moves": r.moves,
+            "property_changes": r.property_changes,
+            "paragraph_marks": r.paragraph_marks,
+            "paragraphs_merged": r.paragraphs_merged,
+            "rows_removed": r.rows_removed,
+            "track_revisions_disabled": r.track_revisions_disabled,
+        })
+    });
+    let metadata = opts
+        .metadata
+        .then(|| json!({ "removed": r.metadata_removed }));
+    let rsids = opts
+        .rsids
+        .then(|| json!({ "attrs_removed": r.rsid_attrs_removed }));
+    Ok(json!({
+        "comments": comments,
+        "revisions": revisions,
+        "metadata": metadata,
+        "rsids": rsids,
+        "parts_removed": r.parts_removed,
+    }))
+}
+
+/// Check issues present in `after` but not in `before` (by message).
+pub fn introduced_issues(before: &Value, after: &Value) -> Vec<Value> {
+    let old: Vec<&str> = before["issues"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|i| i["message"].as_str())
+        .collect();
+    after["issues"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|i| !i["message"].as_str().is_some_and(|m| old.contains(&m)))
+        .cloned()
+        .collect()
 }

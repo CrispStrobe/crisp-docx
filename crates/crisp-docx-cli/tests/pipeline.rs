@@ -4,7 +4,7 @@ mod common;
 
 use common::*;
 
-const LONG: &str = "Dies ist ein ganz normaler Absatz mit genug Text, damit er nicht als Überschrift gilt, und er sagt \"Hallo\" zur Welt.";
+const LONG: &str = "Dies ist ein ganz normaler Absatz mit genug Text, damit er nicht als Überschrift gilt, und er sagt \"Hallo\" zur Welt, z. B. 1990-1995...";
 
 /// A document that looks like an RTF→docx conversion: a bold 16pt
 /// heading without a style, whole-paragraph bold body text, straight
@@ -54,6 +54,16 @@ fn akademie_preset_end_to_end() {
             "normalize-quotes"
         ]
     );
+    assert_eq!(
+        ops,
+        [
+            "clean",
+            "infer-headings",
+            "strip-paragraph-bold",
+            "normalize-quotes",
+            "typography"
+        ]
+    );
     let stage = |op: &str| {
         res["stages"]
             .as_array()
@@ -67,6 +77,12 @@ fn akademie_preset_end_to_end() {
     assert_eq!(stage("infer-headings")["headings_applied"], 1);
     assert_eq!(stage("strip-paragraph-bold")["paragraphs_unbolded"], 1);
     assert_eq!(stage("normalize-quotes")["quotes_normalized"], 4);
+    // Two body paragraphs, each with one abbreviation, range and ellipsis.
+    let typo = stage("typography");
+    assert_eq!(typo["counts"]["abbreviations"], 2);
+    assert_eq!(typo["counts"]["ranges"], 2);
+    assert_eq!(typo["counts"]["ellipsis"], 2);
+    assert_eq!(typo["total"], 6);
     assert_eq!(res["check"]["clean"], true);
 
     // The input is untouched; the output carries the changes.
@@ -76,6 +92,10 @@ fn akademie_preset_end_to_end() {
     assert!(!doc.contains("<w:b/>"), "{doc}");
     assert!(!doc.contains("rsidR"));
     assert!(doc.contains("\u{201E}Hallo\u{201C}"));
+    assert!(
+        doc.contains("z.\u{202F}B. 1990\u{2013}1995\u{2026}"),
+        "{doc}"
+    );
     let styles = part(&out, "word/styles.xml").unwrap();
     assert!(styles.contains(r#"w:styleId="Heading1""#));
 

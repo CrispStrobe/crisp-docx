@@ -113,6 +113,22 @@ enum Cmd {
     /// normalize-quotes (german); transplant into --blueprint when given.
     Pipeline(PipelineArgs),
 
+    /// German typesetting (DIN 5008 / Duden): no-break spaces in
+    /// abbreviations ("z. B."), before numbers ("S. 12", "§ 3") and units
+    /// ("10 km", "5 %"), en dashes in numeric ranges ("1990–1995") and
+    /// spaced dashes, "…" for "...". Run formatting is preserved; fields,
+    /// hyperlinks and code are never touched.
+    Typography(TypographyArgs),
+
+    /// Remove comments, accept/reject tracked changes, strip personal
+    /// metadata and rsids.
+    Sanitize(SanitizeArgs),
+
+    /// Check footnote/endnote consistency: references to missing notes,
+    /// duplicate ids (issues); unreferenced, multiply referenced and empty
+    /// notes, inline [N] markers left in the text (warnings).
+    NotesCheck(InspectArgs),
+
     /// Print the version, the machine-contract id and the command list.
     Version,
 }
@@ -132,6 +148,9 @@ const COMMANDS: &[&str] = &[
     "apply-steps",
     "paragraphs",
     "pipeline",
+    "typography",
+    "sanitize",
+    "notes-check",
     "version",
 ];
 
@@ -152,6 +171,72 @@ struct PipelineArgs {
     #[arg(long, requires = "preset")]
     blueprint: Option<PathBuf>,
     /// Run every stage and the check, but don't write the output.
+    #[arg(long)]
+    dry_run: bool,
+}
+
+#[derive(clap::Args)]
+struct TypographyArgs {
+    /// Input .docx.
+    input: PathBuf,
+    /// Output path. Defaults to editing the input in place (not with --json).
+    #[arg(short, long)]
+    output: Option<PathBuf>,
+    /// Language rules to apply (only `de` for now).
+    #[arg(long, default_value = "de", value_parser = ["de"])]
+    lang: String,
+    /// Space inside multi-part abbreviations: `narrow` (U+202F) or `nbsp` (U+00A0).
+    #[arg(long, default_value = "narrow", value_parser = ["narrow", "nbsp"])]
+    abbreviation_space: String,
+    /// Don't touch "z. B.", "d. h.", … .
+    #[arg(long)]
+    no_abbreviations: bool,
+    /// Don't touch "S. 12", "Nr. 5", "§ 3", … .
+    #[arg(long)]
+    no_abbrev_numbers: bool,
+    /// Don't touch "10 km", "5 %", … .
+    #[arg(long)]
+    no_units: bool,
+    /// Also insert the no-break space in "5%" → "5 %".
+    #[arg(long)]
+    percent_space: bool,
+    /// Don't turn "1990-1995" into "1990–1995".
+    #[arg(long)]
+    no_ranges: bool,
+    /// Don't turn " - " into " – ".
+    #[arg(long)]
+    no_spaced_dashes: bool,
+    /// Don't turn "..." into "…".
+    #[arg(long)]
+    no_ellipsis: bool,
+    /// Report what would change without writing.
+    #[arg(long)]
+    dry_run: bool,
+}
+
+#[derive(clap::Args)]
+struct SanitizeArgs {
+    /// Input .docx.
+    input: PathBuf,
+    /// Output path. Defaults to editing the input in place (not with --json).
+    #[arg(short, long)]
+    output: Option<PathBuf>,
+    /// Remove comments and their anchors.
+    #[arg(long)]
+    comments: bool,
+    /// Accept or reject all tracked changes.
+    #[arg(long, value_parser = ["accept", "reject"])]
+    revisions: Option<String>,
+    /// Remove author/company/template metadata and people.xml.
+    #[arg(long)]
+    metadata: bool,
+    /// Strip rsid/paraId tracking attributes.
+    #[arg(long)]
+    rsids: bool,
+    /// Shorthand for --comments --revisions accept --metadata --rsids.
+    #[arg(long)]
+    all: bool,
+    /// Report what would be removed without writing.
     #[arg(long)]
     dry_run: bool,
 }
@@ -326,6 +411,9 @@ impl Cmd {
             Cmd::ApplySteps(_) => "apply-steps",
             Cmd::Paragraphs(_) => "paragraphs",
             Cmd::Pipeline(_) => "pipeline",
+            Cmd::Typography(_) => "typography",
+            Cmd::Sanitize(_) => "sanitize",
+            Cmd::NotesCheck(_) => "notes-check",
             Cmd::Version => "version",
         }
     }
@@ -446,6 +534,9 @@ fn dispatch(cmd: Cmd, ctx: &mut Ctx) -> Result<Outcome, CliError> {
         Cmd::ApplySteps(args) => cmd_apply_steps(args, ctx)?,
         Cmd::Paragraphs(args) => cmd_paragraphs(args, ctx)?,
         Cmd::Pipeline(args) => cmd_pipeline(args, ctx)?,
+        Cmd::Typography(args) => cmd_typography(args, ctx)?,
+        Cmd::Sanitize(args) => cmd_sanitize(args, ctx)?,
+        Cmd::NotesCheck(args) => return cmd_notes_check(args, ctx),
         Cmd::Version => cmd_version(ctx),
     };
     Ok(Outcome::Done(result))
@@ -504,25 +595,7 @@ fn cmd_pipeline(args: PipelineArgs, ctx: &mut Ctx) -> Result<Value, CliError> {
     let before = ops::check(&pkg)?;
     let summaries = pipeline::run_stages(&mut pkg, &stages, ctx)?;
     let check = ops::check(&pkg)?;
-    let messages = |v: &Value| -> Vec<String> {
-        v["issues"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|i| i["message"].as_str().map(str::to_string))
-            .collect()
-    };
-    let old = messages(&before);
-    let introduced: Vec<Value> = check["issues"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|i| {
-            !old.iter()
-                .any(|m| Some(m.as_str()) == i["message"].as_str())
-        })
-        .cloned()
-        .collect();
+    let introduced = ops::introduced_issues(&before, &check);
     let result = json!({
         "input": p(&args.input),
         "output": out.as_deref().map_or(Value::Null, p),
@@ -574,6 +647,149 @@ fn cmd_pipeline(args: PipelineArgs, ctx: &mut Ctx) -> Result<Value, CliError> {
     Ok(result)
 }
 
+/// Run a document-wide op, refuse to write when it introduced check
+/// issues, then save (unless `dry_run`). Returns the op result with
+/// `input` / `output` / `dry_run` added.
+fn guarded_write(
+    ctx: &mut Ctx,
+    input: &Path,
+    output: Option<&Path>,
+    dry_run: bool,
+    op: impl FnOnce(&mut crisp_docx_core::Package) -> Result<Value, CliError>,
+) -> Result<Value, CliError> {
+    let mut pkg = ctx.open(input)?;
+    let out = if dry_run {
+        None
+    } else {
+        Some(ctx.output_path(&[input], output)?)
+    };
+    let before = ops::check(&pkg)?;
+    let mut result = op(&mut pkg)?;
+    let after = ops::check(&pkg)?;
+    let introduced = ops::introduced_issues(&before, &after);
+    if !introduced.is_empty() {
+        return Err(CliError::new(
+            "check_failed",
+            EXIT_DATAERR,
+            format!(
+                "the result fails {} check(s) the input passed; not written",
+                introduced.len()
+            ),
+        )
+        .with_detail(json!({ "introduced": introduced })));
+    }
+    result["dry_run"] = Value::Bool(dry_run);
+    if let Some(out) = &out {
+        ctx.save(&pkg, out)?;
+    }
+    Ok(with_io(result, input, out.as_deref()))
+}
+
+fn cmd_typography(args: TypographyArgs, ctx: &mut Ctx) -> Result<Value, CliError> {
+    let opts = crisp_docx_core::TypographyOptions {
+        abbreviations: !args.no_abbreviations,
+        abbrev_numbers: !args.no_abbrev_numbers,
+        units: !args.no_units,
+        percent_space: args.percent_space,
+        ranges: !args.no_ranges,
+        spaced_dashes: !args.no_spaced_dashes,
+        ellipsis: !args.no_ellipsis,
+        narrow_abbreviation_space: args.abbreviation_space == "narrow",
+    };
+    let result = guarded_write(
+        ctx,
+        &args.input,
+        args.output.as_deref(),
+        args.dry_run,
+        |pkg| ops::typography(pkg, &opts),
+    )?;
+    let counts = result["counts"]
+        .as_object()
+        .map(|m| {
+            m.iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default();
+    ctx.say(format!(
+        "typography (de): {} change(s) [{counts}] -> {}",
+        result["total"],
+        result["output"]
+            .as_str()
+            .unwrap_or("not written (--dry-run)")
+    ));
+    Ok(result)
+}
+
+fn cmd_sanitize(args: SanitizeArgs, ctx: &mut Ctx) -> Result<Value, CliError> {
+    let revisions = if args.all && args.revisions.is_none() {
+        Some(crisp_docx_core::RevisionMode::Accept)
+    } else {
+        args.revisions.as_deref().and_then(ops::parse_revision_mode)
+    };
+    let opts = crisp_docx_core::SanitizeOptions {
+        comments: args.comments || args.all,
+        revisions,
+        metadata: args.metadata || args.all,
+        rsids: args.rsids || args.all,
+    };
+    if opts == crisp_docx_core::SanitizeOptions::default() {
+        return Err(CliError::usage(
+            "choose at least one of --comments, --revisions accept|reject, --metadata, --rsids, --all",
+        ));
+    }
+    let result = guarded_write(
+        ctx,
+        &args.input,
+        args.output.as_deref(),
+        args.dry_run,
+        |pkg| ops::sanitize(pkg, &opts),
+    )?;
+    for key in ["comments", "revisions", "metadata", "rsids"] {
+        if !result[key].is_null() {
+            ctx.say(format!("{key}: {}", result[key]));
+        }
+    }
+    ctx.say(format!(
+        "-> {}",
+        result["output"]
+            .as_str()
+            .unwrap_or("not written (--dry-run)")
+    ));
+    Ok(result)
+}
+
+fn cmd_notes_check(args: InspectArgs, ctx: &mut Ctx) -> Result<Outcome, CliError> {
+    let pkg = ctx.open(&args.input)?;
+    let result = with_io(ops::notes(&pkg)?, &args.input, None);
+    let notes = |k: &str| result[k].as_u64().unwrap_or(0);
+    ctx.say(format!(
+        "{}: {} footnote(s), {} endnote(s), {} footnote / {} endnote reference(s)",
+        args.input.display(),
+        notes("footnotes"),
+        notes("endnotes"),
+        notes("footnote_references"),
+        notes("endnote_references"),
+    ));
+    for line in result["issues"].as_array().into_iter().flatten() {
+        ctx.say(format!("  FAIL  {}", line.as_str().unwrap_or_default()));
+    }
+    for line in result["warnings"].as_array().into_iter().flatten() {
+        ctx.say(format!("  WARN  {}", line.as_str().unwrap_or_default()));
+        if ctx.json {
+            ctx.warn(line.as_str().unwrap_or_default());
+        }
+    }
+    if result["clean"] == true {
+        ctx.say("Result: PASS");
+        Ok(Outcome::Done(result))
+    } else {
+        ctx.say("Result: ISSUES FOUND");
+        Ok(Outcome::CheckFailed(result))
+    }
+}
+
 fn cmd_version(ctx: &Ctx) -> Value {
     let version = env!("CARGO_PKG_VERSION");
     ctx.say(format!("crisp-docx {version} (contract {CONTRACT})"));
@@ -584,12 +800,18 @@ fn cmd_version(ctx: &Ctx) -> Value {
         "commands": COMMANDS,
         "pipeline_ops": pipeline::OPS,
         "presets": pipeline::PRESETS,
+        "typography_rules": ops::TYPOGRAPHY_RULES,
     })
 }
 
 fn cmd_check(args: SingleFileArgs, ctx: &mut Ctx) -> Result<Outcome, CliError> {
     let pkg = ctx.open(&args.input)?;
     let result = with_io(ops::check(&pkg)?, &args.input, None);
+    if ctx.json {
+        for w in result["notes"]["warnings"].as_array().into_iter().flatten() {
+            ctx.warn(w.as_str().unwrap_or_default());
+        }
+    }
     if !ctx.json {
         println!("Corruption/validity check: {}", args.input.display());
         println!("{}", "=".repeat(72));
