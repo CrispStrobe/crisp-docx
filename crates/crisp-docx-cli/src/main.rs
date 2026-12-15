@@ -9,22 +9,47 @@
 //! - `apply-steps` — run text-anchored editing steps (the wordsteer /
 //!   quds `office_steps` vocabulary) on the main story.
 //! - `paragraphs` — print the main-story paragraph texts used for addressing.
+//! - `version` — version, contract id and command list.
+//!
+//! Every subcommand accepts `--json`: the result is then printed as one
+//! JSON envelope line (see [`contract`]) and the exit status is stable.
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+mod contract;
+mod ops;
 
-use anyhow::{Context, Result};
+use std::path::{Path, PathBuf};
+
 use clap::{Parser, Subcommand, ValueEnum};
 use crisp_docx_core::{
-    analyze_blueprint, apply_heading_inferences, apply_steps, check_package, convert_notes_kind,
-    infer_heading_levels, inject_footnotes, normalize_quotes_in_package, normalize_tags, open,
-    paragraph_texts, save, strip_paragraph_bold, strip_rsids, transplant_body, NotesKind,
-    ParagraphFormat, QuoteOptions, QuoteStyle, RunFormat, SectionFormat, Step, StyleIndex, Target,
+    analyze_blueprint, apply_heading_inferences, apply_steps, infer_heading_levels,
+    paragraph_texts, transplant_body, NotesKind, ParagraphFormat, QuoteStyle, RunFormat,
+    SectionFormat, Step, StyleIndex, Target,
+};
+use serde_json::{json, Value};
+
+use contract::{
+    core_err, err_envelope, ok_envelope, p, CliError, Ctx, Phase, CONTRACT, DEFAULT_MAX_INPUT_MB,
+    EXIT_DATAERR, EXIT_OK, EXIT_USAGE,
 };
 
 #[derive(Parser)]
 #[command(name = "crisp-docx", about, version, long_about = None)]
 struct Cli {
+    /// Print one JSON envelope line on stdout instead of human text
+    /// (contract `crisp-docx/1`). Writing commands then require an
+    /// explicit output path that is not the input.
+    #[arg(long, global = true)]
+    json: bool,
+
+    /// Replace an existing output file (only checked with --json; without
+    /// --json the historical overwrite behaviour is kept).
+    #[arg(long, global = true)]
+    force: bool,
+
+    /// Refuse inputs larger than this many MiB (compressed).
+    #[arg(long, global = true, value_name = "MB", default_value_t = DEFAULT_MAX_INPUT_MB)]
+    max_input_mb: u64,
+
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -65,7 +90,8 @@ enum Cmd {
     Inspect(InspectArgs),
 
     /// Validate a docx — XML parse, rsid/paraId consistency, rel targets,
-    /// body structure, bookmark IDs, inline rIds. Exits 1 on failure.
+    /// body structure, bookmark IDs, inline rIds. Exits 1 on failure
+    /// (65 with --json).
     Check(SingleFileArgs),
 
     /// Apply editing steps from a JSON file (list of {"op": ...} objects).
@@ -78,7 +104,27 @@ enum Cmd {
 
     /// Print main-story paragraph texts as a JSON array.
     Paragraphs(SingleFileArgs),
+
+    /// Print the version, the machine-contract id and the command list.
+    Version,
 }
+
+/// Every subcommand name, as listed by `version`.
+const COMMANDS: &[&str] = &[
+    "clean",
+    "notes-kind",
+    "normalize-quotes",
+    "inject-footnotes",
+    "transplant",
+    "strip-paragraph-bold",
+    "analyze",
+    "infer-headings",
+    "inspect",
+    "check",
+    "apply-steps",
+    "paragraphs",
+    "version",
+];
 
 #[derive(clap::Args)]
 struct ApplyStepsArgs {
@@ -234,73 +280,213 @@ impl From<NotesKindCli> for NotesKind {
     }
 }
 
-fn main() -> Result<()> {
+impl Cmd {
+    fn name(&self) -> &'static str {
+        match self {
+            Cmd::Clean(_) => "clean",
+            Cmd::NotesKind(_) => "notes-kind",
+            Cmd::NormalizeQuotes(_) => "normalize-quotes",
+            Cmd::InjectFootnotes(_) => "inject-footnotes",
+            Cmd::Transplant(_) => "transplant",
+            Cmd::StripParagraphBold(_) => "strip-paragraph-bold",
+            Cmd::Analyze(_) => "analyze",
+            Cmd::InferHeadings(_) => "infer-headings",
+            Cmd::Inspect(_) => "inspect",
+            Cmd::Check(_) => "check",
+            Cmd::ApplySteps(_) => "apply-steps",
+            Cmd::Paragraphs(_) => "paragraphs",
+            Cmd::Version => "version",
+        }
+    }
+}
+
+fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
         .with_target(false)
         .init();
-    let cli = Cli::parse();
-    match cli.cmd {
-        Cmd::Clean(args) => cmd_clean(args),
-        Cmd::NotesKind(args) => cmd_notes_kind(args),
-        Cmd::NormalizeQuotes(args) => cmd_normalize_quotes(args),
-        Cmd::InjectFootnotes(args) => cmd_inject_footnotes(args),
-        Cmd::Transplant(args) => cmd_transplant(args),
-        Cmd::StripParagraphBold(args) => cmd_strip_paragraph_bold(args),
-        Cmd::Analyze(args) => cmd_analyze(args),
-        Cmd::InferHeadings(args) => cmd_infer_headings(args),
-        Cmd::Inspect(args) => cmd_inspect(args),
-        Cmd::Check(args) => cmd_check(args),
-        Cmd::ApplySteps(args) => cmd_apply_steps(args),
-        Cmd::Paragraphs(args) => cmd_paragraphs(args),
-    }
+    std::process::exit(run(std::env::args_os().collect()));
 }
 
-fn cmd_check(args: SingleFileArgs) -> Result<()> {
-    let pkg = open(&args.input).with_context(|| format!("opening {}", args.input.display()))?;
-    let report = check_package(&pkg)?;
-    println!("Corruption/validity check: {}", args.input.display());
-    println!("{}", "=".repeat(72));
-    for line in &report.ok {
-        println!("  OK    {line}");
-    }
-    for line in &report.issues {
-        println!("  FAIL  {line}");
-    }
-    println!();
-    if report.is_clean() {
-        println!("Result: PASS — no issues found");
-        Ok(())
-    } else {
-        println!("Result: {} ISSUE(S) FOUND", report.issues.len());
-        // Match Python's exit code = 1 on failure.
-        std::process::exit(1);
-    }
-}
-
-fn cmd_clean(args: CleanArgs) -> Result<()> {
-    let mut pkg = open(&args.input).with_context(|| format!("opening {}", args.input.display()))?;
-    let rsid_removed = strip_rsids(&mut pkg)?;
-    let renamed = if args.also_normalize_tags {
-        normalize_tags(&mut pkg)?
-    } else {
-        0
+/// Parse, dispatch, report. Returns the process exit status.
+fn run(args: Vec<std::ffi::OsString>) -> i32 {
+    let json_requested = args.iter().skip(1).any(|a| a == "--json");
+    let cli = match Cli::try_parse_from(&args) {
+        Ok(cli) => cli,
+        Err(e) => {
+            use clap::error::ErrorKind;
+            if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) {
+                let _ = e.print();
+                return EXIT_OK;
+            }
+            if json_requested {
+                let command = guess_command(&args);
+                let err = CliError::usage(e.render().to_string().trim().to_string());
+                println!("{}", err_envelope(&command, &err, &[]));
+            } else {
+                let _ = e.print();
+            }
+            return EXIT_USAGE;
+        }
     };
-    if args.dry_run {
-        println!(
+    let command = cli.cmd.name();
+    let mut ctx = Ctx {
+        json: cli.json,
+        force: cli.force,
+        max_input_bytes: cli.max_input_mb.saturating_mul(1024 * 1024),
+        warnings: Vec::new(),
+    };
+    let outcome = dispatch(cli.cmd, &mut ctx);
+    if !ctx.json {
+        for w in &ctx.warnings {
+            eprintln!("warning: {w}");
+        }
+    }
+    match outcome {
+        Ok(Outcome::Done(result)) => {
+            if ctx.json {
+                println!("{}", ok_envelope(command, result, &ctx.warnings));
+            }
+            EXIT_OK
+        }
+        Ok(Outcome::CheckFailed(result)) => {
+            if ctx.json {
+                let n = result["issues"].as_array().map_or(0, Vec::len);
+                let err =
+                    CliError::new("check_failed", EXIT_DATAERR, format!("{n} issue(s) found"))
+                        .with_detail(result);
+                println!("{}", err_envelope(command, &err, &ctx.warnings));
+                EXIT_DATAERR
+            } else {
+                // Historical exit status, matching Python's cmd_check.
+                1
+            }
+        }
+        Err(err) => {
+            if ctx.json {
+                println!("{}", err_envelope(command, &err, &ctx.warnings));
+            } else {
+                eprintln!("Error: {}", err.message);
+            }
+            err.exit
+        }
+    }
+}
+
+/// First positional argument — the subcommand, as far as we can tell.
+fn guess_command(args: &[std::ffi::OsString]) -> String {
+    let mut skip_next = false;
+    for a in args.iter().skip(1) {
+        let s = a.to_string_lossy();
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if s == "--max-input-mb" {
+            skip_next = true;
+            continue;
+        }
+        if !s.starts_with('-') {
+            return s.into_owned();
+        }
+    }
+    String::new()
+}
+
+enum Outcome {
+    Done(Value),
+    /// `check` ran fine but found issues.
+    CheckFailed(Value),
+}
+
+fn dispatch(cmd: Cmd, ctx: &mut Ctx) -> Result<Outcome, CliError> {
+    let result = match cmd {
+        Cmd::Clean(args) => cmd_clean(args, ctx)?,
+        Cmd::NotesKind(args) => cmd_notes_kind(args, ctx)?,
+        Cmd::NormalizeQuotes(args) => cmd_normalize_quotes(args, ctx)?,
+        Cmd::InjectFootnotes(args) => cmd_inject_footnotes(args, ctx)?,
+        Cmd::Transplant(args) => cmd_transplant(args, ctx)?,
+        Cmd::StripParagraphBold(args) => cmd_strip_paragraph_bold(args, ctx)?,
+        Cmd::Analyze(args) => cmd_analyze(args, ctx)?,
+        Cmd::InferHeadings(args) => cmd_infer_headings(args, ctx)?,
+        Cmd::Inspect(args) => cmd_inspect(args, ctx)?,
+        Cmd::Check(args) => return cmd_check(args, ctx),
+        Cmd::ApplySteps(args) => cmd_apply_steps(args, ctx)?,
+        Cmd::Paragraphs(args) => cmd_paragraphs(args, ctx)?,
+        Cmd::Version => cmd_version(ctx),
+    };
+    Ok(Outcome::Done(result))
+}
+
+/// Merge `{"input","output"}` into an op's result object.
+fn with_io(mut result: Value, input: &Path, output: Option<&Path>) -> Value {
+    if let Value::Object(map) = &mut result {
+        map.insert("input".into(), p(input));
+        map.insert("output".into(), output.map_or(Value::Null, p));
+    }
+    result
+}
+
+fn cmd_version(ctx: &Ctx) -> Value {
+    let version = env!("CARGO_PKG_VERSION");
+    ctx.say(format!("crisp-docx {version} (contract {CONTRACT})"));
+    ctx.say(format!("commands: {}", COMMANDS.join(", ")));
+    json!({
+        "version": version,
+        "contract": CONTRACT,
+        "commands": COMMANDS,
+    })
+}
+
+fn cmd_check(args: SingleFileArgs, ctx: &mut Ctx) -> Result<Outcome, CliError> {
+    let pkg = ctx.open(&args.input)?;
+    let result = with_io(ops::check(&pkg)?, &args.input, None);
+    if !ctx.json {
+        println!("Corruption/validity check: {}", args.input.display());
+        println!("{}", "=".repeat(72));
+        for line in result["ok"].as_array().into_iter().flatten() {
+            println!("  OK    {}", line.as_str().unwrap_or_default());
+        }
+        for issue in result["issues"].as_array().into_iter().flatten() {
+            println!("  FAIL  {}", issue["message"].as_str().unwrap_or_default());
+        }
+        println!();
+    }
+    let n = result["issues"].as_array().map_or(0, Vec::len);
+    if n == 0 {
+        ctx.say("Result: PASS — no issues found");
+        Ok(Outcome::Done(result))
+    } else {
+        ctx.say(format!("Result: {n} ISSUE(S) FOUND"));
+        Ok(Outcome::CheckFailed(result))
+    }
+}
+
+fn cmd_clean(args: CleanArgs, ctx: &mut Ctx) -> Result<Value, CliError> {
+    let mut pkg = ctx.open(&args.input)?;
+    let out = if args.dry_run {
+        None
+    } else {
+        Some(ctx.output_path(&[&args.input], args.output.as_deref())?)
+    };
+    let mut result = ops::clean(&mut pkg, args.also_normalize_tags)?;
+    let rsid_removed = result["rsid_attrs_removed"].as_u64().unwrap_or(0);
+    let renamed = result["tags_normalized"].as_u64().unwrap_or(0);
+    result["dry_run"] = Value::Bool(args.dry_run);
+    let Some(out) = out else {
+        ctx.say(format!(
             "would strip {rsid_removed} rsid/paraId attrs{}; not writing (--dry-run)",
             if args.also_normalize_tags {
                 format!(", normalize {renamed} non-standard tags")
             } else {
                 String::new()
             },
-        );
-        return Ok(());
-    }
-    let out = args.output.as_deref().unwrap_or(args.input.as_path());
-    save(&pkg, out)?;
-    println!(
+        ));
+        return Ok(with_io(result, &args.input, None));
+    };
+    ctx.save(&pkg, &out)?;
+    ctx.say(format!(
         "stripped {rsid_removed} rsid/paraId attrs{} -> {}",
         if args.also_normalize_tags {
             format!(", normalized {renamed} non-standard tags")
@@ -308,117 +494,129 @@ fn cmd_clean(args: CleanArgs) -> Result<()> {
             String::new()
         },
         out.display(),
-    );
-    Ok(())
+    ));
+    Ok(with_io(result, &args.input, Some(&out)))
 }
 
-fn cmd_notes_kind(args: NotesKindArgs) -> Result<()> {
-    let mut pkg = open(&args.input).with_context(|| format!("opening {}", args.input.display()))?;
-    convert_notes_kind(&mut pkg, args.to.into())?;
-    let out = args.output.as_deref().unwrap_or(args.input.as_path());
-    save(&pkg, out)?;
-    println!("converted notes to {:?} -> {}", args.to, out.display());
-    Ok(())
+fn cmd_notes_kind(args: NotesKindArgs, ctx: &mut Ctx) -> Result<Value, CliError> {
+    let mut pkg = ctx.open(&args.input)?;
+    let out = ctx.output_path(&[&args.input], args.output.as_deref())?;
+    let result = ops::notes_kind(&mut pkg, args.to.into())?;
+    ctx.save(&pkg, &out)?;
+    ctx.say(format!(
+        "converted notes to {:?} -> {}",
+        args.to,
+        out.display()
+    ));
+    Ok(with_io(result, &args.input, Some(&out)))
 }
 
-fn cmd_normalize_quotes(args: NormalizeQuotesArgs) -> Result<()> {
-    let mut pkg = open(&args.input).with_context(|| format!("opening {}", args.input.display()))?;
-    let opts = QuoteOptions {
-        singles: !args.skip_singles,
-    };
-    let report = normalize_quotes_in_package(&mut pkg, args.style.into(), opts)?;
-    let out = args.output.as_deref().unwrap_or(args.input.as_path());
-    save(&pkg, out)?;
-    println!(
+fn cmd_normalize_quotes(args: NormalizeQuotesArgs, ctx: &mut Ctx) -> Result<Value, CliError> {
+    let mut pkg = ctx.open(&args.input)?;
+    let out = ctx.output_path(&[&args.input], args.output.as_deref())?;
+    let result = ops::normalize_quotes(&mut pkg, args.style.into(), args.skip_singles)?;
+    ctx.save(&pkg, &out)?;
+    let parts: Vec<&str> = result["parts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    ctx.say(format!(
         "normalized {} quote mark(s) to {:?} across {} -> {}",
-        report.changed,
+        result["quotes_normalized"],
         args.style,
-        if report.parts.is_empty() {
+        if parts.is_empty() {
             "no parts".to_string()
         } else {
-            report.parts.join(", ")
+            parts.join(", ")
         },
         out.display(),
-    );
-    Ok(())
+    ));
+    Ok(with_io(result, &args.input, Some(&out)))
 }
 
-fn cmd_inject_footnotes(args: InjectArgs) -> Result<()> {
-    let notes_json = std::fs::read_to_string(&args.notes)
-        .with_context(|| format!("reading {}", args.notes.display()))?;
-    let raw: BTreeMap<String, String> = serde_json::from_str(&notes_json)
-        .with_context(|| format!("parsing {} as JSON", args.notes.display()))?;
-    let mut notes: BTreeMap<u32, String> = BTreeMap::new();
-    for (k, v) in raw {
-        let n: u32 = k
-            .parse()
-            .with_context(|| format!("note key {k:?} is not a non-negative integer"))?;
-        notes.insert(n, v);
-    }
-    // Build a view of (&u32, &str) without cloning.
-    let view: BTreeMap<u32, &str> = notes.iter().map(|(k, v)| (*k, v.as_str())).collect();
+/// Read and parse a `{"N": "text"}` notes file.
+fn read_notes(path: &Path) -> Result<std::collections::BTreeMap<u32, String>, CliError> {
+    let raw = std::fs::read_to_string(path).map_err(|e| {
+        CliError::new(
+            "missing_input",
+            contract::EXIT_NOINPUT,
+            format!("reading {}: {e}", path.display()),
+        )
+    })?;
+    let value: Value = serde_json::from_str(&raw).map_err(|e| {
+        CliError::new(
+            "invalid_notes",
+            contract::EXIT_PLAN,
+            format!("parsing {} as JSON: {e}", path.display()),
+        )
+    })?;
+    ops::parse_notes(&value).map_err(|m| CliError::new("invalid_notes", contract::EXIT_PLAN, m))
+}
 
-    let mut pkg = open(&args.input).with_context(|| format!("opening {}", args.input.display()))?;
-    let report = inject_footnotes(&mut pkg, &view)?;
-    let out = args.output.as_deref().unwrap_or(args.input.as_path());
-    save(&pkg, out)?;
-    println!(
+fn cmd_inject_footnotes(args: InjectArgs, ctx: &mut Ctx) -> Result<Value, CliError> {
+    let notes = read_notes(&args.notes)?;
+    let mut pkg = ctx.open(&args.input)?;
+    let out = ctx.output_path(&[&args.input], args.output.as_deref())?;
+    let result = ops::inject(&mut pkg, &notes, ctx)?;
+    ctx.save(&pkg, &out)?;
+    ctx.say(format!(
         "injected {} footnote references -> {}",
-        report.inserted,
+        result["footnotes_injected"],
         out.display()
-    );
-    if !report.unused_ids.is_empty() {
-        eprintln!(
-            "warning: notes provided but never cited in body: {:?}",
-            report.unused_ids
-        );
-    }
-    if !report.unknown_ids.is_empty() {
-        eprintln!(
-            "warning: body cites note IDs with no matching definition: {:?}",
-            report.unknown_ids
-        );
-    }
-    Ok(())
+    ));
+    Ok(with_io(result, &args.input, Some(&out)))
 }
 
-fn cmd_transplant(args: TransplantArgs) -> Result<()> {
-    let mut bp = open(&args.blueprint)
-        .with_context(|| format!("opening blueprint {}", args.blueprint.display()))?;
-    let src =
-        open(&args.source).with_context(|| format!("opening source {}", args.source.display()))?;
-    transplant_body(&mut bp, &src)?;
-    save(&bp, &args.output)?;
-    println!(
+fn cmd_transplant(args: TransplantArgs, ctx: &mut Ctx) -> Result<Value, CliError> {
+    let mut bp = ctx.open(&args.blueprint)?;
+    let src = ctx.open(&args.source)?;
+    if ctx.json {
+        ctx.check_output(&[&args.blueprint, &args.source], &args.output)?;
+    }
+    transplant_body(&mut bp, &src).map_err(|e| core_err(e, Phase::Op, None))?;
+    ctx.save(&bp, &args.output)?;
+    let paragraphs = paragraph_texts(&bp).map(|v| v.len()).unwrap_or(0);
+    ctx.say(format!(
         "transplanted {} into {} -> {}",
         args.source.display(),
         args.blueprint.display(),
         args.output.display()
-    );
-    Ok(())
+    ));
+    Ok(json!({
+        "blueprint": p(&args.blueprint),
+        "source": p(&args.source),
+        "output": p(&args.output),
+        "paragraphs": paragraphs,
+    }))
 }
 
-fn cmd_strip_paragraph_bold(args: SingleFileArgs) -> Result<()> {
-    let mut pkg = open(&args.input).with_context(|| format!("opening {}", args.input.display()))?;
-    let n = strip_paragraph_bold(&mut pkg)?;
-    let out = args.output.as_deref().unwrap_or(args.input.as_path());
-    save(&pkg, out)?;
-    println!("unbolded {n} paragraphs -> {}", out.display());
-    Ok(())
+fn cmd_strip_paragraph_bold(args: SingleFileArgs, ctx: &mut Ctx) -> Result<Value, CliError> {
+    let mut pkg = ctx.open(&args.input)?;
+    let out = ctx.output_path(&[&args.input], args.output.as_deref())?;
+    let result = ops::unbold(&mut pkg)?;
+    ctx.save(&pkg, &out)?;
+    ctx.say(format!(
+        "unbolded {} paragraphs -> {}",
+        result["paragraphs_unbolded"],
+        out.display()
+    ));
+    Ok(with_io(result, &args.input, Some(&out)))
 }
 
-fn cmd_analyze(args: SingleFileArgs) -> Result<()> {
-    let pkg = open(&args.input).with_context(|| format!("opening {}", args.input.display()))?;
-    let s = analyze_blueprint(&pkg)?;
-    println!("{}", args.input.display());
-    println!(
+fn cmd_analyze(args: SingleFileArgs, ctx: &mut Ctx) -> Result<Value, CliError> {
+    let pkg = ctx.open(&args.input)?;
+    let s = analyze_blueprint(&pkg).map_err(|e| core_err(e, Phase::Op, Some(&args.input)))?;
+    ctx.say(args.input.display());
+    ctx.say(format!(
         "  default font: {} @ {} pt",
         s.default_font, s.default_font_size_pt
-    );
-    println!("  sections: {}", s.sections.len());
+    ));
+    ctx.say(format!("  sections: {}", s.sections.len()));
     for sec in &s.sections {
         match (sec.page_width_pt, sec.page_height_pt) {
-            (Some(w), Some(h)) => println!(
+            (Some(w), Some(h)) => ctx.say(format!(
                 "    #{} {:.0}×{:.0} pt  L:{:?} R:{:?} T:{:?} B:{:?}",
                 sec.index,
                 w,
@@ -427,101 +625,189 @@ fn cmd_analyze(args: SingleFileArgs) -> Result<()> {
                 sec.right_margin_pt,
                 sec.top_margin_pt,
                 sec.bottom_margin_pt,
-            ),
-            _ => println!("    #{} (no page geometry — Word defaults)", sec.index),
+            )),
+            _ => ctx.say(format!(
+                "    #{} (no page geometry — Word defaults)",
+                sec.index
+            )),
         }
     }
-    println!(
+    ctx.say(format!(
         "  styles: {} entries, {} body styles in use",
         s.styles.styles.len(),
         s.styles.body_para_style_names.len(),
-    );
-    println!(
+    ));
+    ctx.say(format!(
         "  footnote format: marker_rpr={}  separator={:?}",
         s.footnote_format.marker_rpr_xml.is_some(),
         s.footnote_format.separator,
-    );
-    Ok(())
+    ));
+    let sections: Vec<Value> = s
+        .sections
+        .iter()
+        .map(|sec| {
+            json!({
+                "index": sec.index,
+                "page_width_pt": sec.page_width_pt,
+                "page_height_pt": sec.page_height_pt,
+                "left_margin_pt": sec.left_margin_pt,
+                "right_margin_pt": sec.right_margin_pt,
+                "top_margin_pt": sec.top_margin_pt,
+                "bottom_margin_pt": sec.bottom_margin_pt,
+                "orientation": sec.orientation,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "input": p(&args.input),
+        "default_font": s.default_font,
+        "default_font_size_pt": s.default_font_size_pt,
+        "sections": sections,
+        "styles": s.styles.styles.len(),
+        "body_styles_in_use": s.styles.body_para_style_names.iter().collect::<Vec<_>>(),
+        "footnote_format": {
+            "marker_rpr": s.footnote_format.marker_rpr_xml.is_some(),
+            "separator": s.footnote_format.separator,
+        },
+    }))
 }
 
-fn cmd_infer_headings(args: InferHeadingsArgs) -> Result<()> {
-    let mut pkg = open(&args.input).with_context(|| format!("opening {}", args.input.display()))?;
+fn cmd_infer_headings(args: InferHeadingsArgs, ctx: &mut Ctx) -> Result<Value, CliError> {
+    let mut pkg = ctx.open(&args.input)?;
     let source_styles = match &args.source {
-        Some(p) => {
-            let src = open(p).with_context(|| format!("opening source {}", p.display()))?;
-            Some(StyleIndex::from_package(&src)?)
+        Some(path) => {
+            let src = ctx.open(path)?;
+            Some(StyleIndex::from_package(&src).map_err(|e| core_err(e, Phase::Op, Some(path)))?)
         }
         None => None,
     };
-    let inferences = infer_heading_levels(&pkg, source_styles.as_ref())?;
-    println!(
+    let inferences = infer_heading_levels(&pkg, source_styles.as_ref())
+        .map_err(|e| core_err(e, Phase::Op, Some(&args.input)))?;
+    ctx.say(format!(
         "inferred {} heading(s) from {}:",
         inferences.len(),
         args.input.display()
-    );
+    ));
     for inf in &inferences {
-        println!(
+        ctx.say(format!(
             "  para #{:4}  level {}  size {:.1}pt  {:?}",
             inf.paragraph_index, inf.heading_level, inf.effective_size_pt, inf.preview
-        );
+        ));
     }
+    let headings: Vec<Value> = inferences
+        .iter()
+        .map(|inf| {
+            json!({
+                "paragraph": inf.paragraph_index,
+                "level": inf.heading_level,
+                "size_pt": inf.effective_size_pt,
+                "preview": inf.preview,
+            })
+        })
+        .collect();
+    let mut result = json!({
+        "input": p(&args.input),
+        "headings_inferred": inferences.len(),
+        "headings": headings,
+        "headings_applied": Value::Null,
+        "output": Value::Null,
+    });
 
     if let Some(bp_path) = &args.apply_to_blueprint {
-        let bp =
-            open(bp_path).with_context(|| format!("opening blueprint {}", bp_path.display()))?;
-        let bp_idx = StyleIndex::from_package(&bp)?;
-        let n = apply_heading_inferences(&mut pkg, &inferences, &bp_idx)?;
-        let out = args.output.as_deref().unwrap_or(args.input.as_path());
-        save(&pkg, out)?;
-        println!("applied {n} heading(s) -> {}", out.display());
+        let bp = ctx.open(bp_path)?;
+        let out = ctx.output_path(&[&args.input, bp_path], args.output.as_deref())?;
+        let bp_idx =
+            StyleIndex::from_package(&bp).map_err(|e| core_err(e, Phase::Op, Some(bp_path)))?;
+        let n = apply_heading_inferences(&mut pkg, &inferences, &bp_idx)
+            .map_err(|e| core_err(e, Phase::Op, Some(&args.input)))?;
+        ctx.save(&pkg, &out)?;
+        ctx.say(format!("applied {n} heading(s) -> {}", out.display()));
+        result["headings_applied"] = json!(n);
+        result["output"] = p(&out);
     }
-    Ok(())
+    Ok(result)
 }
 
-fn cmd_inspect(args: InspectArgs) -> Result<()> {
-    let pkg = open(&args.input).with_context(|| format!("opening {}", args.input.display()))?;
-    println!("{} -- {} parts", args.input.display(), pkg.parts().count());
+fn cmd_inspect(args: InspectArgs, ctx: &mut Ctx) -> Result<Value, CliError> {
+    let pkg = ctx.open(&args.input)?;
+    ctx.say(format!(
+        "{} -- {} parts",
+        args.input.display(),
+        pkg.parts().count()
+    ));
+    let mut parts = Vec::new();
     for (name, data) in pkg.parts() {
-        println!("  {name:55}  {} bytes", data.len());
+        ctx.say(format!("  {name:55}  {} bytes", data.len()));
+        parts.push(json!({ "name": name, "bytes": data.len() }));
     }
-    Ok(())
+    Ok(json!({
+        "input": p(&args.input),
+        "part_count": parts.len(),
+        "parts": parts,
+    }))
 }
 
-fn cmd_paragraphs(args: SingleFileArgs) -> Result<()> {
-    let pkg = open(&args.input).with_context(|| format!("opening {}", args.input.display()))?;
-    println!("{}", serde_json::to_string_pretty(&paragraph_texts(&pkg)?)?);
-    Ok(())
+fn cmd_paragraphs(args: SingleFileArgs, ctx: &mut Ctx) -> Result<Value, CliError> {
+    let pkg = ctx.open(&args.input)?;
+    let texts = paragraph_texts(&pkg).map_err(|e| core_err(e, Phase::Op, Some(&args.input)))?;
+    if !ctx.json {
+        println!("{}", serde_json::to_string_pretty(&texts)?);
+    }
+    Ok(json!({
+        "input": p(&args.input),
+        "count": texts.len(),
+        "paragraphs": texts,
+    }))
 }
 
-fn cmd_apply_steps(args: ApplyStepsArgs) -> Result<()> {
-    let raw = std::fs::read_to_string(&args.steps)
-        .with_context(|| format!("reading {}", args.steps.display()))?;
-    let json: serde_json::Value = serde_json::from_str(&raw).context("steps file is not JSON")?;
+fn cmd_apply_steps(args: ApplyStepsArgs, ctx: &mut Ctx) -> Result<Value, CliError> {
+    let raw = std::fs::read_to_string(&args.steps).map_err(|e| {
+        CliError::new(
+            "missing_input",
+            contract::EXIT_NOINPUT,
+            format!("reading {}: {e}", args.steps.display()),
+        )
+    })?;
+    let json: Value = serde_json::from_str(&raw)
+        .map_err(|e| CliError::invalid_steps(format!("steps file is not JSON: {e}")))?;
     let list = json
         .as_array()
-        .context("steps file must contain a JSON list")?;
+        .ok_or_else(|| CliError::invalid_steps("steps file must contain a JSON list"))?;
     let steps = list
         .iter()
         .enumerate()
-        .map(|(i, v)| parse_step(v).with_context(|| format!("step {}", i + 1)))
-        .collect::<Result<Vec<_>>>()?;
-    let mut pkg = open(&args.input).with_context(|| format!("opening {}", args.input.display()))?;
-    let report = apply_steps(&mut pkg, &steps)?;
-    save(&pkg, &args.output).with_context(|| format!("writing {}", args.output.display()))?;
-    let resolved: Vec<serde_json::Value> = report
+        .map(|(i, v)| {
+            parse_step(v).map_err(|m| CliError::invalid_steps(format!("step {}: {m}", i + 1)))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut pkg = ctx.open(&args.input)?;
+    if ctx.json {
+        ctx.check_output(&[&args.input], &args.output)?;
+    }
+    let report = apply_steps(&mut pkg, &steps).map_err(|e| core_err(e, Phase::Steps, None))?;
+    ctx.save(&pkg, &args.output)?;
+    let resolved: Vec<Value> = report
         .resolved
         .iter()
         .map(|r| match r {
-            Some((p, s, e)) => serde_json::json!({"paragraph": p, "start": s, "end": e}),
-            None => serde_json::Value::Null,
+            Some((p, s, e)) => json!({"paragraph": p, "start": s, "end": e}),
+            None => Value::Null,
         })
         .collect();
-    println!("{}", serde_json::json!({"ok": true, "resolved": resolved}));
-    Ok(())
+    if !ctx.json {
+        println!("{}", json!({"ok": true, "resolved": resolved}));
+    }
+    Ok(json!({
+        "input": p(&args.input),
+        "output": p(&args.output),
+        "steps": steps.len(),
+        "resolved": resolved,
+    }))
 }
 
 const KNOWN_KEYS: &[&str] = &[
     "op",
+    "numbered",
     "target",
     "paragraph",
     "start",
@@ -551,26 +837,30 @@ const KNOWN_KEYS: &[&str] = &[
     "height",
 ];
 
-fn parse_step(v: &serde_json::Value) -> Result<Step> {
-    let o = v.as_object().context("step must be an object")?;
+fn parse_step(v: &Value) -> Result<Step, String> {
+    let o = v.as_object().ok_or("step must be an object")?;
     for k in o.keys() {
-        anyhow::ensure!(KNOWN_KEYS.contains(&k.as_str()), "unknown field {k:?}");
+        if !KNOWN_KEYS.contains(&k.as_str()) {
+            return Err(format!("unknown field {k:?}"));
+        }
     }
     let op = o
         .get("op")
         .and_then(|x| x.as_str())
-        .context("missing \"op\"")?;
+        .ok_or("missing \"op\"")?;
     let f = |k: &str| o.get(k).and_then(|x| x.as_f64());
     let b = |k: &str| o.get(k).and_then(|x| x.as_bool());
     let st = |k: &str| o.get(k).and_then(|x| x.as_str()).map(str::to_string);
-    let target = || -> Result<Target> {
+    let target = || -> Result<Target, String> {
         if let Some(t) = o.get("target") {
             let text = t
                 .get("find")
                 .and_then(|x| x.as_str())
-                .context("target.find missing")?;
+                .ok_or("target.find missing")?;
             let occurrence = t.get("occurrence").and_then(|x| x.as_u64()).unwrap_or(1) as usize;
-            anyhow::ensure!(occurrence >= 1, "occurrence is 1-based");
+            if occurrence < 1 {
+                return Err("occurrence is 1-based".into());
+            }
             return Ok(Target::Find {
                 text: text.to_string(),
                 occurrence,
@@ -579,7 +869,7 @@ fn parse_step(v: &serde_json::Value) -> Result<Step> {
         let paragraph = o
             .get("paragraph")
             .and_then(|x| x.as_u64())
-            .context("need target or paragraph")?;
+            .ok_or("need target or paragraph")?;
         let u = |k: &str| o.get(k).and_then(|x| x.as_u64()).map(|x| x as usize);
         Ok(Target::Index {
             paragraph: paragraph as usize,
@@ -614,14 +904,14 @@ fn parse_step(v: &serde_json::Value) -> Result<Step> {
                 hanging: f("hanging"),
             },
         ),
-        "replaceText" => Step::ReplaceText(target()?, st("text").context("missing text")?),
+        "replaceText" => Step::ReplaceText(target()?, st("text").ok_or("missing text")?),
         "heading" => Step::Heading(
             target()?,
             o.get("level")
                 .and_then(|x| x.as_u64())
-                .context("missing level")? as u8,
+                .ok_or("missing level")? as u8,
         ),
-        "paragraphInsert" => Step::ParagraphInsert(target()?, st("text").context("missing text")?),
+        "paragraphInsert" => Step::ParagraphInsert(target()?, st("text").ok_or("missing text")?),
         "paragraphDelete" => Step::ParagraphDelete(target()?),
         "list" => Step::List(
             target()?,
@@ -641,6 +931,6 @@ fn parse_step(v: &serde_json::Value) -> Result<Step> {
             width: f("width"),
             height: f("height"),
         }),
-        other => anyhow::bail!("op {other:?} is not implemented by crisp-docx"),
+        other => return Err(format!("op {other:?} is not implemented by crisp-docx")),
     })
 }

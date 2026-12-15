@@ -25,13 +25,27 @@ use crate::error::Result;
 use crate::package::Package;
 
 /// Outcome of running [`check_package`]: two ordered lists of
-/// human-readable lines.
+/// human-readable lines, plus the issues again with the check that raised
+/// them (for machine consumers).
 #[derive(Debug, Clone, Default)]
 pub struct CheckReport {
     /// One line per passed check.
     pub ok: Vec<String>,
     /// One line per detected issue. Empty when the package is valid.
     pub issues: Vec<String>,
+    /// The same issues as [`Self::issues`], in the same order, tagged with
+    /// the check that raised them.
+    pub findings: Vec<CheckFinding>,
+}
+
+/// One issue raised by [`check_package`], tagged with its check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckFinding {
+    /// Stable check id: `xml_parse`, `rsids`, `para_ids`, `rel_targets`,
+    /// `body_structure`, `bookmark_ids` or `inline_rids`.
+    pub check: &'static str,
+    /// Human-readable description (identical to the `issues` line).
+    pub message: String,
 }
 
 impl CheckReport {
@@ -46,13 +60,28 @@ impl CheckReport {
 pub fn check_package(pkg: &Package) -> Result<CheckReport> {
     let mut r = CheckReport::default();
 
-    check_xml_parses(pkg, &mut r);
-    check_rsids(pkg, &mut r);
-    check_para_id_uniqueness(pkg, &mut r);
-    check_rel_targets(pkg, &mut r);
-    check_body_structure(pkg, &mut r);
-    check_bookmark_ids(pkg, &mut r);
-    check_inline_rids(pkg, &mut r);
+    type CheckFn = fn(&Package, &mut CheckReport);
+    let checks: [(&'static str, CheckFn); 7] = [
+        ("xml_parse", check_xml_parses),
+        ("rsids", check_rsids),
+        ("para_ids", check_para_id_uniqueness),
+        ("rel_targets", check_rel_targets),
+        ("body_structure", check_body_structure),
+        ("bookmark_ids", check_bookmark_ids),
+        ("inline_rids", check_inline_rids),
+    ];
+    for (id, check) in checks {
+        let before = r.issues.len();
+        check(pkg, &mut r);
+        let new: Vec<CheckFinding> = r.issues[before..]
+            .iter()
+            .map(|m| CheckFinding {
+                check: id,
+                message: m.clone(),
+            })
+            .collect();
+        r.findings.extend(new);
+    }
 
     Ok(r)
 }

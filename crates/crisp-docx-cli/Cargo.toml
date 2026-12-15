@@ -17,7 +17,7 @@ path = "src/main.rs"
 [dependencies]
 crisp-docx-core    = { workspace = true }
 clap               = { workspace = true }
-anyhow             = { workspace = true }
 tracing            = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
 serde_json         = { workspace = true }
+zip                = { workspace = true }
