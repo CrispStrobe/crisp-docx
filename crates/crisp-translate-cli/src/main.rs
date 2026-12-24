@@ -268,8 +268,8 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-/// Load the alignment model and check that it can align words: some encoders,
-/// e.g. those with a byte-level BPE tokenizer, load but cannot.
+/// Load the alignment model and check that it can align words: some models,
+/// e.g. decoders, load but cannot.
 #[cfg(feature = "align")]
 fn open_aligner(path: Option<&std::path::Path>) -> Result<crispembed::CrispEmbed> {
     use crisp_docx_align::{align_texts, WordAlignOptions};

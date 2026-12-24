@@ -27,7 +27,7 @@ pub struct TextAlignment {
 
 /// Align `src_text` and `tgt_text`, using `model` as the encoder.
 ///
-/// `model` must be a multilingual WordPiece or SentencePiece encoder: a word
+/// `model` must be a multilingual encoder, not a decoder: a word
 /// aligner converted for CrispEmbed (`awesome-align-with-co`), or a general one
 /// such as mBERT, XLM-R or `paraphrase-multilingual-MiniLM-L12-v2`. The default
 /// options pick awesome-align for the first and SimAlign for the others.
