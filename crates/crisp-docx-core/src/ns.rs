@@ -22,6 +22,10 @@ pub const XML_SPACE: &[u8] = b"http://www.w3.org/XML/1998/namespace";
 
 /// Standard part path: the main story.
 pub const PART_DOCUMENT: &str = "word/document.xml";
+/// Standard part path: the styles.
+pub const PART_STYLES: &str = "word/styles.xml";
+/// Standard part path: the settings.
+pub const PART_SETTINGS: &str = "word/settings.xml";
 /// Standard part path: footnotes.
 pub const PART_FOOTNOTES: &str = "word/footnotes.xml";
 /// Standard part path: endnotes.

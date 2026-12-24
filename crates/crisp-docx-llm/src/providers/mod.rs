@@ -204,6 +204,13 @@ impl Language {
                 code,
             };
         }
+        // A code with a region, such as "de-AT" or "pt_BR".
+        if let Some((code, _)) = split_locale(trimmed) {
+            if let Some(name) = name_for_code(&code) {
+                let name = format!("{name} ({})", trimmed.replace('_', "-"));
+                return Self { name, code };
+            }
+        }
         // Longer / non-ASCII → treat as a name; look up code.
         match code_for_name(trimmed) {
             Some(code) => Self {
@@ -216,6 +223,50 @@ impl Language {
             },
         }
     }
+
+    /// Language tag with a region, as Word uses it, for the same strings as
+    /// [`Self::parse`]: `de-DE` for `"German"`, `de-AT` for `"de-AT"`.
+    /// Without a region in the string it is the usual one, such as `pt-BR` for
+    /// Portuguese. `None` if the language is not known.
+    pub fn locale(s: &str) -> Option<String> {
+        if split_locale(s.trim()).is_some() {
+            return Some(s.trim().replace('_', "-"));
+        }
+        let code = Self::parse(s).code;
+        let region = match code.as_str() {
+            "en" => "US",
+            "pt" => "BR",
+            "uk" => "UA",
+            "cs" => "CZ",
+            "sv" => "SE",
+            "no" => return Some("nb-NO".into()),
+            "da" => "DK",
+            "el" => "GR",
+            "ar" => "SA",
+            "he" => "IL",
+            "zh" => "CN",
+            "ja" => "JP",
+            "ko" => "KR",
+            "hi" => "IN",
+            "vi" => "VN",
+            "sr" => "Cyrl-RS",
+            "sl" => "SI",
+            _ => {
+                name_for_code(&code)?;
+                return Some(format!("{code}-{}", code.to_ascii_uppercase()));
+            }
+        };
+        Some(format!("{code}-{region}"))
+    }
+}
+
+/// Split `de-AT` or `zh_Hant_TW` after the language.
+fn split_locale(s: &str) -> Option<(String, &str)> {
+    let (code, rest) = s.split_once(['-', '_'])?;
+    let is_code = matches!(code.len(), 2 | 3) && code.chars().all(|c| c.is_ascii_alphabetic());
+    let is_part =
+        |p: &str| matches!(p.len(), 2..=4) && p.chars().all(|c| c.is_ascii_alphanumeric());
+    (is_code && rest.split(['-', '_']).all(is_part)).then(|| (code.to_ascii_lowercase(), rest))
 }
 
 impl From<&str> for Language {
@@ -406,5 +457,31 @@ impl Default for TranslateOptions {
             max_tokens: 4000,
             retries: 6,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Language;
+
+    #[test]
+    fn locales() {
+        for (s, locale) in [
+            ("German", "de-DE"),
+            ("en", "en-US"),
+            ("français", "fr-FR"),
+            ("Norwegian", "nb-NO"),
+            ("de-AT", "de-AT"),
+            ("pt_PT", "pt-PT"),
+            ("zh-Hant-TW", "zh-Hant-TW"),
+        ] {
+            assert_eq!(Language::locale(s).as_deref(), Some(locale), "{s}");
+        }
+        for s in ["Klingon", "Swiss German", "Serbo-Croatian", "", "xx", "-"] {
+            assert_eq!(Language::locale(s), None, "{s}");
+        }
+        let austrian = Language::parse("de_AT");
+        assert_eq!((&*austrian.name, &*austrian.code), ("German (de-AT)", "de"));
+        assert_eq!(Language::parse("Serbo-Croatian").code, "Serbo-Croatian");
     }
 }

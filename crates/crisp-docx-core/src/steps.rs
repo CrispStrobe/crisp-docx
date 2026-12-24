@@ -19,11 +19,10 @@
 //! so Word opens the result without a repair prompt.
 
 use crate::error::{Error, Result};
-use crate::ns::{PART_DOCUMENT, W};
+use crate::ns::{PART_DOCUMENT, PART_STYLES, W};
 use crate::package::Package;
 use crate::xml_tree::{escape, unescape, Document, Elem, Node};
 
-const PART_STYLES: &str = "word/styles.xml";
 const PART_NUMBERING: &str = "word/numbering.xml";
 const PART_CONTENT_TYPES: &str = "[Content_Types].xml";
 const PART_DOCUMENT_RELS: &str = "word/_rels/document.xml.rels";

@@ -19,7 +19,7 @@
 //! * **rsids** — the [`crate::strip_rsids`] pass.
 
 use crate::error::Result;
-use crate::ns::{PART_CONTENT_TYPES, PART_DOCUMENT_RELS, W};
+use crate::ns::{PART_CONTENT_TYPES, PART_DOCUMENT_RELS, PART_SETTINGS, W};
 use crate::package::Package;
 use crate::rsid_strip::strip_rsids;
 use crate::xml_tree::{unescape, Document, Elem, Node};
@@ -85,7 +85,6 @@ const REL_SUFFIX_COMMENTS: &[&str] = &[
     "/commentsExtensible",
 ];
 const REL_SUFFIX_PEOPLE: &[&str] = &["/people"];
-const PART_SETTINGS: &str = "word/settings.xml";
 const PART_SETTINGS_RELS: &str = "word/_rels/settings.xml.rels";
 const PART_CORE: &str = "docProps/core.xml";
 const PART_APP: &str = "docProps/app.xml";

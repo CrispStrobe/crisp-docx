@@ -234,6 +234,12 @@ Finished translations are saved in `out.docx.progress.jsonl` during the run. If 
 run is interrupted or incomplete, run the same command again, also with another
 provider: only what is missing is translated. The file is deleted when all is done.
 
+The translated text is marked as the target language, so that Word checks its spelling
+and hyphenates by the right rules. Text marked as a third language keeps its mark. Choose
+a variant with `--target-lang de-AT`, or with `--target-locale de-CH` if the language has
+a name such as "Swiss German". For Arabic, Hebrew and other right-to-left languages the
+direction of the paragraphs is not changed.
+
 Exit codes: 0 done, 1 error and no output (also if nothing could
 be translated), 2 wrong arguments, 3 output written but some paragraphs are not
 translated.

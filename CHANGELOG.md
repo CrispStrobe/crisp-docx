@@ -17,6 +17,7 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
   until all is done. An output folder that cannot be written to is noticed before
   the first request.
 - `crisp-translate` also translates footnotes, endnotes, headers and footers.
+- `crisp-translate` accepts languages with a region, such as `de-AT`.
 - `crisp-translate` sends equal paragraphs to the model only once.
 - **Machine contract `crisp-docx/1`**: global `--json` on every subcommand
   prints one envelope line — `{"ok":true,"contract":"crisp-docx/1","command",…,"result",…,"warnings":[…]}`
@@ -106,6 +107,9 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
   with 3, and with 1 and no output if nothing could be translated.
 - `crisp-translate` asked the model to keep the source word order even without
   `--preserve-formatting`. It now asks for a natural translation there.
+- **Word marked translated text as misspelled**, because `crisp-translate` left it
+  marked as the source language. It is now marked as the target language
+  (`set_language` in core, `Language::locale` in llm), or as `--target-locale` says.
 - When the service failed for good in the middle of a document, every remaining
   paragraph was still tried. Now the run stops asking after five failures in a row.
 - An error message with non-ASCII text could end the run with a panic.

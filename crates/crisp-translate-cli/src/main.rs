@@ -29,7 +29,7 @@ use clap::{Parser, ValueEnum};
 use crisp_docx_align::{estimate_links, word_ranges};
 use crisp_docx_core::ns::PART_DOCUMENT;
 use crisp_docx_core::{Story, Translation, WordLinks};
-use crisp_docx_llm::{LlmTranslator, ProviderConfig, ProviderKind};
+use crisp_docx_llm::{Language, LlmTranslator, ProviderConfig, ProviderKind};
 
 mod progress;
 use progress::Progress;
@@ -60,9 +60,15 @@ struct Cli {
     #[arg(long, default_value = "English")]
     source_lang: String,
 
-    /// Target language name.
+    /// Target language: a name, or a code such as `de` or `de-AT`.
     #[arg(long)]
     target_lang: String,
+
+    /// Language tag for the translated text, such as `de-AT`, by which Word
+    /// checks the spelling and hyphenates. By default it follows from
+    /// `--target-lang`.
+    #[arg(long, value_name = "TAG")]
+    target_locale: Option<String>,
 
     /// LLM provider. Multiple `--provider` flags chain as fallbacks
     /// (first one tried first). When omitted, all providers whose API key
@@ -313,6 +319,19 @@ async fn main() -> Result<ExitCode> {
             .translate(own)
             .with_context(|| format!("writing the translation into {}", story.part()))?;
         story.save(&mut pkg);
+    }
+    let locale = cli.target_locale.clone();
+    match locale.or_else(|| Language::locale(&cli.target_lang)) {
+        Some(to) => {
+            let from = Language::locale(&cli.source_lang);
+            crisp_docx_core::set_language(&mut pkg, from.as_deref(), &to)
+                .context("marking the text as the target language")?;
+        }
+        None => eprintln!(
+            "warning: Word will check the spelling as before the translation, because the \
+             language tag of {:?} is not known. Set it with --target-locale, e.g. de-AT",
+            cli.target_lang
+        ),
     }
     crisp_docx_core::save(&pkg, &cli.output)
         .with_context(|| format!("saving to {}", cli.output.display()))?;
