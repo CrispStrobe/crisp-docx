@@ -86,7 +86,8 @@ struct Cli {
     #[arg(long)]
     preserve_formatting: bool,
 
-    /// Path to a multilingual encoder GGUF (e.g.
+    /// Path to a word aligner GGUF (awesome-align-with-co) or a general
+    /// multilingual encoder GGUF (e.g.
     /// paraphrase-multilingual-MiniLM-L12-v2.gguf). Used only when
     /// `--preserve-formatting` is set.
     #[cfg(feature = "align")]
@@ -259,8 +260,7 @@ fn write_back_preserving_formatting(
     src_texts: &[String],
     translations: &[Result<String, crisp_docx_llm::Error>],
 ) -> Result<()> {
-    use crisp_docx_align::align_texts;
-    use crisp_docx_align::{transfer_format_via_words, SourceRun, Strategy};
+    use crisp_docx_align::{align_texts, transfer_format_via_words, SourceRun, WordAlignOptions};
     use crisp_docx_core::{ParagraphInfo, Run as CoreRun};
     use crispembed::CrispEmbed;
 
@@ -317,7 +317,7 @@ fn write_back_preserving_formatting(
             &mut model,
             &src_text,
             translation,
-            Strategy::Itermax { min_sim: 0.3 },
+            &WordAlignOptions::default(),
         )
         .with_context(|| format!("aligning paragraph {i}"))?;
         let target_runs =

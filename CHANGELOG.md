@@ -70,6 +70,13 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
 - `crisp-translate-cli`: split `--features align` into independent `align` (CrispEmbed encoder) + `nmt` (CrispASR offline NMT) + `full` (both). Users can build only what they need.
 
 ### Changed
+- **`crisp-docx-align` uses CrispEmbed's `align_words`**, a port of
+  awesome-align and SimAlign, in place of its own extraction over final-layer
+  embeddings. `align_texts` and `translate_runs` take `&WordAlignOptions`
+  instead of `Strategy`, which is gone; `WordAlignOptions::default()` replaces
+  `Strategy::Itermax { min_sim: 0.3 }`. `TextAlignment` has the words as strings
+  and the links, no tokens; `Error::Untokenizable` is now `Error::NoWords`.
+  Needs a CrispEmbed with `align_words` (newer than 0.17.21).
 - CLI errors exit with the sysexits codes above instead of 1 (a failed
   `check` without `--json` still exits 1).
 - Releases publish `SHA256SUMS` (was `sha256sums.txt`); CI cancels
@@ -77,6 +84,12 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
   for PR wheels.
 
 ### Fixed
+- **With WordPiece models such as mBERT, `--preserve-formatting` could put bold
+  and italics on the wrong words or lose them** when source and translation
+  differ in punctuation. The aligner counted punctuation as words, the format
+  transfer did not. Both now split at the same Unicode word boundaries.
+- **`transfer_format_via_words` could drop translated text** at the start of a
+  paragraph when no alignment link gave it a format and no default was set.
 - `apply-steps` rejected the documented `numbered` key of the `list` op.
 - release.yml: the checksum job ran `gh` without a checkout or `GH_REPO`.
 - **crisp-translate-cli concurrency bug**: `buffer_unordered` scrambled paragraph order in the output docx. Switched to `buffered(N)` which preserves input order at the same throughput. Surfaced by inspecting v0.2 output vs v0.1 — paragraph #2 in v0.1 was the source's paragraph #4, etc.

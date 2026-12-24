@@ -1,6 +1,6 @@
 [package]
 name        = "crisp-docx-align"
-description = "Offline word/token aligner — SimAlign-style argmax / intersection / itermax over CrispEmbed contextual token embeddings. Generic over the format-id, so callers carry OOXML rPr bytes through translation."
+description = "Offline word aligner — awesome-align and SimAlign through CrispEmbed. Generic over the format-id, so callers carry OOXML rPr bytes through translation."
 version.workspace      = true
 edition.workspace      = true
 rust-version.workspace = true
@@ -29,6 +29,7 @@ crispembed = ["dep:crispembed"]
 [dependencies]
 serde      = { workspace = true, optional = true }
 thiserror  = { workspace = true }
+unicode-segmentation = "1.12"
 
 # Bring in CrispEmbed via path — the assumption is `CrispEmbed/` is a
 # sibling checkout. Mirrors what we do for the CrispTranslator parity

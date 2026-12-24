@@ -1,7 +1,7 @@
 //! Alignment extraction over a similarity matrix.
 //!
 //! The matrix layer takes two embedding matrices and produces token-pair
-//! alignments under one of three SimAlign strategies. The
+//! alignments with one of three simple strategies. The
 //! [`cosine_matrix`] helper assumes rows are L2-normalised (the convention
 //! used by [`CrispEmbed::encode_tokens`](crispembed::CrispEmbed)) and so
 //! computes inner products directly. If your rows are not normalised,
@@ -21,28 +21,6 @@ pub struct AlignmentEdge {
     pub tgt: usize,
     /// Cosine similarity at this cell.
     pub sim: f32,
-}
-
-/// Selectable extraction strategy. See the module-level docs for the
-/// trade-offs between recall and precision.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Strategy {
-    /// Each source token aligned to its argmax target. Recall-leaning;
-    /// `m` edges out, source-coverage = 100%.
-    ArgmaxSrcToTgt,
-    /// Each target token aligned to its argmax source. `n` edges out,
-    /// target-coverage = 100%.
-    ArgmaxTgtToSrc,
-    /// Intersection of the two argmax directions. High precision; each
-    /// edge is the mutually-best match in its row AND its column.
-    Intersection,
-    /// Iterative max with a similarity floor. Picks the overall best
-    /// cell, masks its row and column, repeats. Yields a one-to-one
-    /// matching up to `min_sim`.
-    Itermax {
-        /// Floor on similarity. Cells below this are skipped.
-        min_sim: f32,
-    },
 }
 
 /// Compute the full cosine-similarity matrix `S · Tᵀ` for two embedding

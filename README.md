@@ -18,8 +18,8 @@ translation pipeline — all Rust, all offline-capable.
 │      └──────────────────┘                                        │
 │                                ┌──────────────────┐              │
 │                                │ crisp-docx-align │ → re-map     │
-│                                │  • SimAlign via  │   bold/italic│
-│                                │    CrispEmbed    │   spans      │
+│                                │  • awesome-align,│   bold/italic│
+│                                │    SimAlign      │   spans      │
 │                                └──────────────────┘              │
 │                                                                  │
 └─ Translated Word document ───────────────────────────────────────┘
@@ -28,7 +28,7 @@ translation pipeline — all Rust, all offline-capable.
 Sister project to:
 - [`CrispStrobe/CrispTranslator`](https://github.com/CrispStrobe/CrispTranslator) — Python ancestor; this Rust port has feature parity with most of its OOXML primitives. See [`PARITY.md`](./PARITY.md).
 - [`CrispStrobe/CrispSorter`](https://github.com/CrispStrobe/CrispSorter) — Tauri 2 desktop app; consumes the workspace crates directly and exposes a "Translate" UI tab.
-- [`CrispStrobe/CrispEmbed`](https://github.com/CrispStrobe/CrispEmbed) — ggml-based multilingual encoder; provides token embeddings for `crisp-docx-align`.
+- [`CrispStrobe/CrispEmbed`](https://github.com/CrispStrobe/CrispEmbed) — ggml-based multilingual encoder; provides word alignment for `crisp-docx-align`.
 - [`CrispStrobe/CrispASR`](https://github.com/CrispStrobe/CrispASR) — ggml-based ASR + NMT engine; provides the offline m2m100 / wmt21 / madlad / gemma4-e2b backends for `crisp-docx-llm`.
 
 ## Workspace layout
@@ -39,7 +39,7 @@ Sister project to:
 | `crates/crisp-docx-cli` | `crisp-docx` binary — clap-driven CLI over `core`. | seconds |
 | `crates/crisp-docx-py` | PyO3 bindings → `pip install`-able wheel. | seconds |
 | `crates/crisp-docx-llm` | Async LLM HTTP clients (12 providers) + optional offline NMT (CrispASR). | seconds (default) / minutes (with `nmt`) |
-| `crates/crisp-docx-align` | SimAlign transformer-grade word aligner (argmax / intersection / itermax). | seconds (default) / minutes (with `crispembed`) |
+| `crates/crisp-docx-align` | Word aligner (awesome-align and SimAlign through CrispEmbed) and format transfer. | seconds (default) / minutes (with `crispembed`) |
 | `crates/crisp-translate-cli` | `crisp-translate` binary — full docx-to-docx translation pipeline. | seconds (default) / minutes (with `align`) |
 
 ## OOXML operations covered
@@ -260,6 +260,10 @@ cargo build --release -p crisp-translate-cli --features full
 ```
 
 `--preserve-formatting` keeps intra-paragraph bold / italic spans across the translation by aligning source and target words via a multilingual encoder, then redistributing the source runs' `<w:rPr>` onto the matching target text.
+
+`--align-model` takes two kinds of GGUF. A word aligner made from `awesome-align-with-co` places formatting best; [CrispEmbed's guide](https://github.com/CrispStrobe/CrispEmbed/blob/main/docs/word-alignment.md) shows how to convert it. General multilingual encoders such as the MiniLM above work without conversion for alignment.
+
+On 469 French-English and Romanian-English sentences with one formatted span each, the character-level F1 of the formatted span was 81 with awesome-align and 77 with MiniLM. The previous aligner reached 70 with MiniLM.
 
 ### Python bindings
 

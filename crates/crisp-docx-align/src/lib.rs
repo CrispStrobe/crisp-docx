@@ -1,21 +1,17 @@
-//! Offline cross-lingual word/token alignment.
+//! Offline cross-lingual word alignment and format transfer.
 //!
-//! Implements the three core SimAlign extraction strategies — *argmax*,
-//! *intersection*, and *itermax* — over per-token contextual embeddings
-//! produced by a multilingual encoder (mBERT, XLM-R, multilingual-MiniLM,
-//! granite-embedding, etc). The encoder lives outside this crate so the
-//! same algorithm can be exercised against any source of token vectors:
+//! With the `crispembed` feature, `align_texts` links the words of a text to
+//! the words of its translation. The work is done by
+//! [`CrispEmbed::align_words`](https://github.com/CrispStrobe/CrispEmbed/blob/main/docs/word-alignment.md),
+//! a native port of awesome-align and SimAlign with no Python runtime.
+//! [`transfer_format_via_words`] uses such links to carry run formatting over
+//! to the translation, and `translate_runs` does both steps.
 //!
-//!   - The optional `crispembed` feature wires in
-//!     [`CrispEmbed::encode_tokens`](https://github.com/CrispStrobe/CrispEmbed),
-//!     producing a pure-Rust pipeline with no Python runtime.
-//!   - The default build accepts caller-supplied embeddings, so the
-//!     algorithm layer can be tested in isolation against fixture
-//!     vectors or fed by external sources (e.g., Python via PyO3).
+//! ## Without CrispEmbed
 //!
-//! ## Algorithm summary
-//!
-//! Given source tokens with embedding matrix `S ∈ R^{m × d}` and target
+//! The default build has no encoder. It offers simple extraction functions
+//! for token embeddings from elsewhere, plus the subword grouping below. Given
+//! source tokens with embedding matrix `S ∈ R^{m × d}` and target
 //! tokens `T ∈ R^{n × d}` (rows L2-normalised), the pairwise cosine
 //! similarity is `C = S · Tᵀ`. From `C`:
 //!
@@ -27,7 +23,8 @@
 //!     High precision, low recall.
 //!   - **`itermax`**: iteratively pick the global maximum, mask out its
 //!     row and column, repeat — gives a one-to-one alignment until the
-//!     similarity drops below `min_sim`. Good middle ground.
+//!     similarity drops below `min_sim`. Good middle ground. Despite the
+//!     name this is not SimAlign's itermax, which `align_texts` offers.
 //!
 //! ## Subword grouping
 //!
@@ -44,18 +41,20 @@ mod algorithm;
 mod errors;
 mod format_transfer;
 mod subword;
+mod words;
 
 #[cfg(feature = "crispembed")]
 mod embed;
 
 pub use algorithm::{
     argmax_src_to_tgt, argmax_tgt_to_src, cosine_matrix, intersection, itermax, AlignmentEdge,
-    Strategy,
 };
 pub use errors::Error;
 pub use format_transfer::{transfer_format_via_words, SourceRun, TargetRun};
 pub use subword::{group_subwords_to_words, TokenizerKind, WordGroup};
 
+#[cfg(feature = "crispembed")]
+pub use crispembed::{WordAlignExtraction, WordAlignMatching, WordAlignMethod, WordAlignOptions};
 #[cfg(feature = "crispembed")]
 pub use embed::{align_texts, TextAlignment};
 #[cfg(feature = "crispembed")]
