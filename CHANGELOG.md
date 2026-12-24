@@ -78,7 +78,8 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
   and the links, no tokens; `Error::Untokenizable` is now `Error::NoWords`.
   Needs a CrispEmbed with `align_words` (newer than 0.17.21). Encoders with a
   byte-level BPE tokenizer (`granite-embedding-*-multilingual-r2`), LFM2 and
-  UltraBERT can no longer align.
+  UltraBERT can no longer align. Paragraphs of several sentences are aligned
+  part by part, so long ones keep their formatting to the end.
 - `crisp-translate --preserve-formatting` loads and tries the alignment model
   before it translates.
 - CLI errors exit with the sysexits codes above instead of 1 (a failed

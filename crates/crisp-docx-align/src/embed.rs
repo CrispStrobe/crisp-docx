@@ -9,6 +9,11 @@ use crispembed::{CrispEmbed, WordAlignOptions};
 use crate::errors::Error;
 use crate::words::split_words;
 
+/// Subwords per window in which CrispEmbed looks for sentence ends that belong
+/// together. The aligners were made for single sentences; on whole paragraphs of
+/// 150 words and more they link many words wrongly.
+const PARAGRAPH_WINDOW: u32 = 128;
+
 /// The result of aligning two strings.
 #[derive(Debug)]
 pub struct TextAlignment {
@@ -27,8 +32,9 @@ pub struct TextAlignment {
 /// such as mBERT, XLM-R or `paraphrase-multilingual-MiniLM-L12-v2`. The default
 /// options pick awesome-align for the first and SimAlign for the others.
 ///
-/// Words past the model's length limit (510 subwords per side for mBERT and
-/// XLM-R) get no links.
+/// The texts may be paragraphs of any length: unless `options` has a `window`,
+/// texts of several sentences are divided at sentence ends that belong together,
+/// and each part is aligned alone.
 pub fn align_texts(
     model: &mut CrispEmbed,
     src_text: &str,
@@ -49,8 +55,12 @@ pub fn align_texts(
     if tgt_words.is_empty() {
         return Err(Error::NoWords("target text"));
     }
+    let options = WordAlignOptions {
+        window: options.window.or(Some(PARAGRAPH_WINDOW)),
+        ..*options
+    };
     let word_edges = model
-        .align_words(&src_words, &tgt_words, options)
+        .align_words(&src_words, &tgt_words, &options)
         .map_err(Error::Align)?
         .iter()
         .map(|link| (link.src, link.tgt))
