@@ -190,6 +190,14 @@ async fn main() -> Result<()> {
     }
     info!("translator chain: {:?}", translator.provider_names());
 
+    // Before the translations, which take time and may cost money.
+    #[cfg(feature = "align")]
+    let mut aligner = if cli.preserve_formatting {
+        Some(open_aligner(cli.align_model.as_deref())?)
+    } else {
+        None
+    };
+
     // ── Step 3: translate ─────────────────────────────────────────────
     let translations = translate_with_concurrency(
         &translator,
@@ -201,12 +209,21 @@ async fn main() -> Result<()> {
     )
     .await?;
 
-    let mut succeeded = 0;
-    for r in &translations {
-        if r.is_ok() {
-            succeeded += 1;
-        }
-    }
+    // An empty answer to a paragraph with text is a failure as well.
+    let translations: Vec<Option<String>> = translations
+        .into_iter()
+        .zip(&paragraphs)
+        .enumerate()
+        .map(|(i, (translation, source))| {
+            let text = translation.ok()?;
+            if text.trim().is_empty() && !source.trim().is_empty() {
+                eprintln!("warning: paragraph {i}: empty translation, keeping the source text");
+                return None;
+            }
+            Some(text)
+        })
+        .collect();
+    let succeeded = translations.iter().flatten().count();
     info!(
         "{}/{} paragraph(s) translated successfully",
         succeeded,
@@ -228,8 +245,8 @@ async fn main() -> Result<()> {
     //     keeps pStyle, sections, bookmarks, footnote refs.
 
     #[cfg(feature = "align")]
-    if cli.preserve_formatting {
-        write_back_preserving_formatting(&mut pkg, &cli, &paragraphs, &translations)
+    if let Some(model) = aligner.as_mut() {
+        write_back_preserving_formatting(&mut pkg, model, &paragraphs, &translations)
             .context("write-back with format preservation")?;
         crisp_docx_core::save(&pkg, &cli.output)
             .with_context(|| format!("saving to {}", cli.output.display()))?;
@@ -237,13 +254,11 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    let mut new_texts: Vec<String> = Vec::with_capacity(translations.len());
-    for (orig, t) in paragraphs.iter().zip(translations.iter()) {
-        match t {
-            Ok(v) => new_texts.push(v.clone()),
-            Err(_) => new_texts.push(orig.clone()),
-        }
-    }
+    let new_texts: Vec<String> = paragraphs
+        .iter()
+        .zip(&translations)
+        .map(|(source, translation)| translation.as_ref().unwrap_or(source).clone())
+        .collect();
     crisp_docx_core::replace_paragraph_texts(&mut pkg, &new_texts)
         .context("rewriting paragraph texts")?;
     crisp_docx_core::save(&pkg, &cli.output)
@@ -253,27 +268,31 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+/// Load the alignment model and check that it can align words: some encoders,
+/// e.g. those with a byte-level BPE tokenizer, load but cannot.
+#[cfg(feature = "align")]
+fn open_aligner(path: Option<&std::path::Path>) -> Result<crispembed::CrispEmbed> {
+    use crisp_docx_align::{align_texts, WordAlignOptions};
+
+    let path = path.context("--preserve-formatting requires --align-model <path-to-gguf>")?;
+    let mut model =
+        crispembed::CrispEmbed::new(path.to_str().context("non-UTF-8 align-model path")?, 4)
+            .map_err(anyhow::Error::msg)
+            .with_context(|| format!("loading align model {}", path.display()))?;
+    align_texts(&mut model, "one", "one", &WordAlignOptions::default())
+        .with_context(|| format!("{} cannot align words", path.display()))?;
+    Ok(model)
+}
+
 #[cfg(feature = "align")]
 fn write_back_preserving_formatting(
     pkg: &mut crisp_docx_core::Package,
-    cli: &Cli,
+    model: &mut crispembed::CrispEmbed,
     src_texts: &[String],
-    translations: &[Result<String, crisp_docx_llm::Error>],
+    translations: &[Option<String>],
 ) -> Result<()> {
     use crisp_docx_align::{align_texts, transfer_format_via_words, SourceRun, WordAlignOptions};
     use crisp_docx_core::{ParagraphInfo, Run as CoreRun};
-    use crispembed::CrispEmbed;
-
-    let model_path = cli
-        .align_model
-        .as_deref()
-        .context("--preserve-formatting requires --align-model <path-to-gguf>")?;
-    let mut model = CrispEmbed::new(
-        model_path.to_str().context("non-UTF-8 align-model path")?,
-        4,
-    )
-    .map_err(anyhow::Error::msg)
-    .with_context(|| format!("loading align model {}", model_path.display()))?;
 
     // Re-extract the runs so we have the source rPr per run.
     let src_paragraphs = crisp_docx_core::extract_paragraph_runs(pkg)
@@ -289,7 +308,7 @@ fn write_back_preserving_formatting(
     let mut new_paragraphs: Vec<ParagraphInfo> = Vec::with_capacity(src_paragraphs.len());
     for (i, info) in src_paragraphs.iter().enumerate() {
         let translation = match translations.get(i) {
-            Some(Ok(t)) => t.as_str(),
+            Some(Some(t)) => t.as_str(),
             _ => {
                 // Translation failed — keep the paragraph as-is.
                 new_paragraphs.push(info.clone());
@@ -313,15 +332,15 @@ fn write_back_preserving_formatting(
             })
             .collect();
 
-        let alignment = align_texts(
-            &mut model,
-            &src_text,
-            translation,
-            &WordAlignOptions::default(),
-        )
-        .with_context(|| format!("aligning paragraph {i}"))?;
-        let target_runs =
-            transfer_format_via_words(&source_runs, translation, &alignment.word_edges, None);
+        // Without links the whole paragraph gets the format of its longest run.
+        // That is better than losing the other translations.
+        let edges = align_texts(model, &src_text, translation, &WordAlignOptions::default())
+            .map(|alignment| alignment.word_edges)
+            .unwrap_or_else(|e| {
+                eprintln!("warning: paragraph {i}: formatting not carried over: {e}");
+                Vec::new()
+            });
+        let target_runs = transfer_format_via_words(&source_runs, translation, &edges, None);
 
         // Convert TargetRun<Option<Vec<u8>>> into core Run + carry
         // footnote refs across by appending all of the source paragraph's

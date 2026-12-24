@@ -261,7 +261,7 @@ cargo build --release -p crisp-translate-cli --features full
 
 `--preserve-formatting` keeps intra-paragraph bold / italic spans across the translation by aligning source and target words via a multilingual encoder, then redistributing the source runs' `<w:rPr>` onto the matching target text.
 
-`--align-model` takes two kinds of GGUF. A word aligner made from `awesome-align-with-co` places formatting best; [CrispEmbed's guide](https://github.com/CrispStrobe/CrispEmbed/blob/main/docs/word-alignment.md) shows how to convert it. General multilingual encoders such as the MiniLM above work without conversion for alignment.
+`--align-model` takes two kinds of GGUF. A word aligner made from `awesome-align-with-co` places formatting best; [CrispEmbed's guide](https://github.com/CrispStrobe/CrispEmbed/blob/main/docs/word-alignment.md) shows how to convert it. General multilingual encoders such as the MiniLM above work without conversion for alignment, if they have a WordPiece or SentencePiece tokenizer. Encoders with a byte-level BPE tokenizer, such as `granite-embedding-*-multilingual-r2`, no longer work here.
 
 On 469 French-English and Romanian-English sentences with one formatted span each, the character-level F1 of the formatted span was 81 with awesome-align and 77 with MiniLM. The previous aligner reached 70 with MiniLM.
 
