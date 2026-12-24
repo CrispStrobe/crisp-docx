@@ -1,6 +1,6 @@
 [package]
 name        = "crisp-translate-cli"
-description = "`crisp-translate` — end-to-end .docx translation CLI. Picks paragraphs, hits an LLM provider (cloud or local), writes back preserving paragraph styles, sections, bookmarks, and footnote refs. Optional alignment-driven intra-paragraph format preservation under --features align; optional offline NMT (m2m100 / wmt21) under --features nmt; --features full bundles both."
+description = "`crisp-translate` — end-to-end .docx translation CLI. Picks paragraphs, hits an LLM provider (cloud or local), writes back preserving paragraph styles, sections, links, images, fields, and note marks. Optional alignment-driven intra-paragraph format preservation under --features align; optional offline NMT (m2m100 / wmt21) under --features nmt; --features full bundles both."
 version.workspace      = true
 edition.workspace      = true
 rust-version.workspace = true
@@ -24,10 +24,10 @@ path = "src/main.rs"
 [features]
 default = []
 
-# Opt-in: pulls in `crisp-docx-align` with its CrispEmbed encoder. Adds
+# Opt-in: turns on the CrispEmbed encoder of `crisp-docx-align`. Adds
 # minutes to the first build because the C++ ggml runtime is compiled in.
 # Required for `--preserve-formatting`.
-align = ["dep:crisp-docx-align", "dep:crispembed"]
+align = ["crisp-docx-align/crispembed", "dep:crispembed"]
 
 # Opt-in: pulls in CrispASR as an offline NMT backend (m2m100 / wmt21 /
 # madlad / gemma4-e2b). Independent from `align` — you can have one,
@@ -44,7 +44,7 @@ crisp-docx-core  = { workspace = true }
 # default-features = false lets `--features nmt` propagate without
 # pulling in any other crisp-docx-llm feature.
 crisp-docx-llm   = { path = "../crisp-docx-llm", version = "0.1.0", default-features = false }
-crisp-docx-align = { path = "../crisp-docx-align", version = "0.1.0", features = ["crispembed"], optional = true }
+crisp-docx-align = { path = "../crisp-docx-align", version = "0.1.0" }
 crispembed       = { path = "../../../CrispEmbed/crispembed", optional = true }
 
 anyhow      = { workspace = true }

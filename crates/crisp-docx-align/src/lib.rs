@@ -39,6 +39,7 @@
 
 mod algorithm;
 mod errors;
+mod estimate;
 mod format_transfer;
 mod subword;
 mod words;
@@ -50,6 +51,7 @@ pub use algorithm::{
     argmax_src_to_tgt, argmax_tgt_to_src, cosine_matrix, intersection, itermax, AlignmentEdge,
 };
 pub use errors::Error;
+pub use estimate::{estimate_links, word_ranges};
 pub use format_transfer::{transfer_format_via_words, SourceRun, TargetRun};
 pub use subword::{group_subwords_to_words, TokenizerKind, WordGroup};
 

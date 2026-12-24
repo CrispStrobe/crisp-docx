@@ -46,10 +46,8 @@
 //!   For languages that don't separate words by spaces (Chinese,
 //!   Japanese, Thai) that mostly means one character per word. Treat
 //!   output as best-effort there.
-//! - Inline footnote anchors are NOT redistributed here — the caller
-//!   is expected to thread them through via a separate channel (the
-//!   `crisp-docx-core::Run::footnote_refs` field), placing them at
-//!   the matching source-word-aligned target word.
+//! - This is about formatting only. `crisp_docx_core::Story` takes the same
+//!   word links and also moves links, note marks, images and fields.
 
 use crate::words::split_words;
 

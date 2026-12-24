@@ -9,6 +9,10 @@ Changes since the v0.1.0 release tag. The machine contract, `pipeline`
 and the new primitives are new features, so the next tag is `v0.2.0`.
 
 ### Added
+- **`Story`** (core): replace the text of the paragraphs in a part of the
+  package and keep everything else in place, given links between words.
+  `estimate_links` and `word_ranges` (align) supply such links without a model.
+- `crisp-translate` sends equal paragraphs to the model only once.
 - **Machine contract `crisp-docx/1`**: global `--json` on every subcommand
   prints one envelope line — `{"ok":true,"contract":"crisp-docx/1","command",…,"result",…,"warnings":[…]}`
   or `{"ok":false,…,"error":{"code","message","detail"}}`. Stable exit
@@ -88,6 +92,16 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
   for PR wheels.
 
 ### Fixed
+- **`crisp-translate` lost everything in a translated paragraph that is not
+  text**: hyperlinks, images, endnote and comment marks, formulas and page
+  breaks. Fields became plain text, and footnote marks went to the end of the
+  paragraph. All of these now move to the matching place in the translation.
+- **`crisp-translate` wrote a file that is not valid XML when the document had
+  a text box.** Paragraphs in text boxes are now translated on their own.
+  `replace_paragraph_texts` and `replace_paragraph_runs` keep the XML valid too,
+  but still drop the box.
+- **Paragraphs without words were sent to the model**, and its answer replaced
+  the image or page break in them. They now stay as they are.
 - **With WordPiece models such as mBERT, `--preserve-formatting` could put bold
   and italics on the wrong words or lose them** when source and translation
   differ in punctuation. The aligner counted punctuation as words, the format
