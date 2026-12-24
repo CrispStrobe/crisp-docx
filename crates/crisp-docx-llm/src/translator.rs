@@ -109,9 +109,7 @@ impl LlmTranslator {
             }
         }
         Err(Error::AllProvidersFailed {
-            last: last_err
-                .map(|e| e.to_string())
-                .unwrap_or_else(|| "unknown".into()),
+            last: Box::new(last_err.unwrap_or(Error::NoProviders)),
         })
     }
 

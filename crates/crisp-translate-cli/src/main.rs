@@ -19,7 +19,7 @@
 //! new text. Bold, italic and other formatting of single words is only carried
 //! over with `--preserve-formatting`; without it, a paragraph is formatted evenly.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -31,10 +31,13 @@ use crisp_docx_core::ns::PART_DOCUMENT;
 use crisp_docx_core::{Story, Translation, WordLinks};
 use crisp_docx_llm::{LlmTranslator, ProviderConfig, ProviderKind};
 
+mod progress;
+use progress::Progress;
+
 /// Exit code if the output was written but some paragraphs are not translated.
 const EXIT_INCOMPLETE: u8 = 3;
 
-/// Stop if this many paragraphs fail and none has worked.
+/// Stop after so many failures in a row that are not about the texts.
 const HOPELESS: usize = 5;
 
 #[derive(Parser)]
@@ -62,9 +65,10 @@ struct Cli {
     target_lang: String,
 
     /// LLM provider. Multiple `--provider` flags chain as fallbacks
-    /// (first one tried first). When omitted, the binary picks the
-    /// first provider whose API key env var is set, in the order
-    /// openai → anthropic → groq → ollama.
+    /// (first one tried first). When omitted, all providers whose API key
+    /// env var is set are chained, in the order groq, cerebras, openai,
+    /// anthropic, together, openrouter, nebius, scaleway, mistral, poe,
+    /// google. A local Ollama has to be named.
     #[arg(long, value_enum)]
     provider: Vec<ProviderKindArg>,
 
@@ -206,7 +210,7 @@ async fn main() -> Result<ExitCode> {
     if chosen.is_empty() {
         anyhow::bail!(
             "no providers — set OPENAI_API_KEY / ANTHROPIC_API_KEY / GROQ_API_KEY \
-             or run a local Ollama, or pass --provider ..."
+             or pass --provider ollama for a local Ollama"
         );
     }
 
@@ -234,37 +238,38 @@ async fn main() -> Result<ExitCode> {
         .filter(|&i| paragraphs[i].contains(char::is_alphanumeric))
         .collect();
     // Send equal texts once. Word stores text boxes twice, for old versions.
-    let mut texts: Vec<String> = Vec::new();
-    let mut text_index: HashMap<&str, usize> = HashMap::new();
-    for &i in &with_words {
-        let text = paragraphs[i].trim();
-        text_index.entry(text).or_insert_with(|| {
-            texts.push(text.to_string());
-            texts.len() - 1
-        });
+    let mut seen = HashSet::new();
+    let mut texts: Vec<&str> = with_words.iter().map(|&i| paragraphs[i].trim()).collect();
+    texts.retain(|text| seen.insert(*text));
+
+    let progress = Progress::open(&cli.output, &cli.source_lang, &cli.target_lang)?;
+    texts.retain(|text| progress.get(text).is_none());
+    if progress.len() > 0 {
+        info!(
+            "continuing with {} translation(s) from {}",
+            progress.len(),
+            progress.path().display()
+        );
     }
-    let answers = translate_with_concurrency(
-        &translator,
-        &texts,
-        &cli.source_lang,
-        &cli.target_lang,
-        cli.concurrency,
-        cli.quiet,
-    )
-    .await?;
+    // Keeping the word order helps the aligner but makes the text worse.
+    #[cfg(feature = "align")]
+    let keep_order = aligner.is_some();
+    #[cfg(not(feature = "align"))]
+    let keep_order = false;
+    let (progress, errors) = translate_all(&translator, &texts, progress, keep_order, &cli).await?;
 
     let mut translations: Vec<Option<Translation>> = vec![None; paragraphs.len()];
     let mut succeeded = 0;
     for &i in &with_words {
         let name = &names[i];
-        let text = match &answers[text_index[paragraphs[i].trim()]] {
-            Ok(text) => text.clone(),
-            Err(e) => {
+        let text = paragraphs[i].trim();
+        let Some(text) = progress.get(text).map(str::to_string) else {
+            if let Some(e) = errors.get(text) {
                 eprintln!(
                     "warning: paragraph {name}: not translated, keeping the source text: {e}"
                 );
-                continue;
             }
+            continue;
         };
         succeeded += 1;
         let source = &paragraphs[i];
@@ -315,11 +320,14 @@ async fn main() -> Result<ExitCode> {
 
     if failed > 0 {
         eprintln!(
-            "warning: {failed} of {} paragraph(s) are not translated",
-            with_words.len()
+            "warning: {failed} of {} paragraph(s) are not translated. Run the same command again \
+             to translate only these; the others are kept in {}",
+            with_words.len(),
+            progress.path().display()
         );
         return Ok(ExitCode::from(EXIT_INCOMPLETE));
     }
+    progress.finish();
     Ok(ExitCode::SUCCESS)
 }
 
@@ -358,61 +366,63 @@ fn align_words(
     None
 }
 
-async fn translate_with_concurrency(
+/// Translate `texts` and add them to `progress`. Returns the errors by text; a
+/// text that was not tried has none.
+async fn translate_all<'a>(
     translator: &LlmTranslator,
-    texts: &[String],
-    src: &str,
-    tgt: &str,
-    concurrency: usize,
-    quiet: bool,
-) -> Result<Vec<Result<String, crisp_docx_llm::Error>>> {
+    texts: &[&'a str],
+    mut progress: Progress,
+    keep_order: bool,
+    cli: &Cli,
+) -> Result<(Progress, HashMap<&'a str, crisp_docx_llm::Error>)> {
     use futures::stream::{self, StreamExt};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Instant;
 
-    // `buffered(N)` preserves input order — head-of-line blocking is
-    // fine here because all paragraphs take similar time. Using
-    // `buffer_unordered` here is a **bug**: the output vec ends up in
-    // completion order rather than paragraph order, and the caller
-    // zips it against the original paragraphs by index, scrambling
-    // the document.
-    let done = AtomicUsize::new(0);
+    let (src, tgt) = (&cli.source_lang, &cli.target_lang);
     let total = texts.len();
-    let started = Instant::now();
-    let mut answers = stream::iter(texts.iter())
-        .map(|t| {
-            let done = &done;
-            async move {
-                let r = translator.translate_text(t, src, tgt).await;
-                let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-                if !quiet && (n % 5 == 0 || n == total) {
-                    let elapsed = started.elapsed().as_secs_f64().max(1e-3);
-                    let rate_per_s = n as f64 / elapsed;
-                    let rate_per_min = rate_per_s * 60.0;
-                    let remaining = total.saturating_sub(n);
-                    let eta = if rate_per_s > 1e-3 {
-                        (remaining as f64 / rate_per_s) as u64
-                    } else {
-                        0
-                    };
-                    eprintln!("  …{n}/{total}  {rate_per_min:.1} par/min  ETA {eta}s",);
-                }
-                r
-            }
+    let started = std::time::Instant::now();
+    let mut answers = stream::iter(texts)
+        .map(|&text| async move {
+            let answer = translator.translate_text_with(text, src, tgt, keep_order);
+            (text, answer.await)
         })
-        .buffered(concurrency.max(1));
+        .buffer_unordered(cli.concurrency.max(1));
 
-    let mut outs = Vec::with_capacity(total);
-    while let Some(answer) = answers.next().await {
-        outs.push(answer);
-        let enough = outs.len() == total.min(HOPELESS);
-        if enough && outs.iter().all(std::result::Result::is_err) {
-            if let Some(Err(e)) = outs.pop() {
-                anyhow::bail!("no paragraph could be translated, nothing written: {e}");
+    let mut errors = HashMap::new();
+    let mut failures_in_a_row = 0;
+    let mut n = 0;
+    while let Some((text, answer)) = answers.next().await {
+        n += 1;
+        match answer {
+            Ok(translation) => {
+                failures_in_a_row = 0;
+                progress.add(text, translation)?;
+            }
+            Err(e) => {
+                failures_in_a_row += usize::from(!e.is_about_text());
+                errors.insert(text, e);
             }
         }
+        if !cli.quiet && (n % 5 == 0 || n == total) {
+            let per_second = n as f64 / started.elapsed().as_secs_f64().max(1e-3);
+            let eta = ((total - n) as f64 / per_second) as u64;
+            eprintln!(
+                "  …{n}/{total}  {:.1} par/min  ETA {eta}s",
+                per_second * 60.0
+            );
+        }
+        if failures_in_a_row == HOPELESS && n < total {
+            eprintln!("warning: {HOPELESS} failures in a row, not trying the rest");
+            break;
+        }
     }
-    Ok(outs)
+    drop(answers);
+    if progress.len() == 0 {
+        if let Some(e) = errors.into_values().next() {
+            anyhow::bail!("no paragraph could be translated, nothing written: {e}");
+        }
+        return Ok((progress, HashMap::new()));
+    }
+    Ok((progress, errors))
 }
 
 fn auto_pick_providers() -> Vec<ProviderKindArg> {

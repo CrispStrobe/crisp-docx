@@ -56,8 +56,8 @@ pub enum Error {
     /// up here for convenience.
     #[error("all providers failed; last error: {last}")]
     AllProvidersFailed {
-        /// Stringified last error from the chain.
-        last: String,
+        /// Last error from the chain.
+        last: Box<Error>,
     },
 
     /// Configuration was missing a required field.
@@ -71,4 +71,16 @@ pub enum Error {
     /// Generic I/O (rare; some providers need filesystem-y things).
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+}
+
+impl Error {
+    /// Whether the error is about this one text, so that others may still work.
+    /// Otherwise it is about the service: no connection, no quota, a wrong key.
+    pub fn is_about_text(&self) -> bool {
+        match self {
+            Error::Truncated(_) | Error::Refused(_) | Error::Empty(_) => true,
+            Error::AllProvidersFailed { last } => last.is_about_text(),
+            _ => false,
+        }
+    }
 }

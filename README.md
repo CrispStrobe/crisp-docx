@@ -217,15 +217,24 @@ crisp-translate input.docx -o out.docx \
     --provider groq
 ```
 
-Provider auto-pick scans `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
-`GROQ_API_KEY`, etc. in cost / latency order if `--provider` is omitted.
+Without `--provider`, every provider whose API key is set is used, in this order:
+Groq, Cerebras, OpenAI, Anthropic, Together, OpenRouter, Nebius, Scaleway, Mistral,
+Poe, Google. The later ones only get what the earlier ones fail at. A local Ollama
+has to be named.
 `--concurrency 4` (default) translates four paragraphs in parallel.
 
 Rate limits, overload and lost connections are retried for up to about a minute,
 or as long as the server asks for, before a paragraph counts as failed. With
 several providers the next one takes over sooner. An answer that is cut off at
 the token limit, refused or empty also counts as failed. A failed paragraph keeps
-its source text. Exit codes: 0 done, 1 error and no output (also if nothing could
+its source text. After five failures in a row that are not about the text itself, the
+rest is not tried.
+
+Finished translations are saved in `out.docx.progress.jsonl` during the run. If the
+run is interrupted or incomplete, run the same command again, also with another
+provider: only what is missing is translated. The file is deleted when all is done.
+
+Exit codes: 0 done, 1 error and no output (also if nothing could
 be translated), 2 wrong arguments, 3 output written but some paragraphs are not
 translated.
 

@@ -12,6 +12,10 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
 - **`Story`** (core): replace the text of the paragraphs in a part of the
   package and keep everything else in place, given links between words.
   `estimate_links` and `word_ranges` (align) supply such links without a model.
+- **`crisp-translate` continues an interrupted or incomplete run** instead of
+  translating everything again. Finished translations are kept next to the output
+  until all is done. An output folder that cannot be written to is noticed before
+  the first request.
 - `crisp-translate` also translates footnotes, endnotes, headers and footers.
 - `crisp-translate` sends equal paragraphs to the model only once.
 - **Machine contract `crisp-docx/1`**: global `--json` on every subcommand
@@ -99,7 +103,11 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
   They are errors now, as are refused and empty answers, so the next provider in
   the chain gets a try.
 - **`crisp-translate` exited with 0 when paragraphs had failed.** It now exits
-  with 3, and stops without output if the first five all fail.
+  with 3, and with 1 and no output if nothing could be translated.
+- `crisp-translate` asked the model to keep the source word order even without
+  `--preserve-formatting`. It now asks for a natural translation there.
+- When the service failed for good in the middle of a document, every remaining
+  paragraph was still tried. Now the run stops asking after five failures in a row.
 - An error message with non-ASCII text could end the run with a panic.
 - Anthropic: the default model was retired; it is now `claude-sonnet-5-6`. The
   request no longer has a `temperature`, which current models reject.

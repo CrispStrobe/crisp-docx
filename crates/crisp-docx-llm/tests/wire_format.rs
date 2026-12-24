@@ -281,7 +281,10 @@ async fn malformed_response_surfaces_bad_response_error() {
     // Wrapped inside AllProvidersFailed since this is the chain's last error.
     match err {
         crisp_docx_llm::Error::AllProvidersFailed { last } => {
-            assert!(last.contains("malformed"), "expected malformed: {last}");
+            assert!(
+                last.to_string().contains("malformed"),
+                "expected malformed: {last}"
+            );
         }
         other => panic!("unexpected: {other:?}"),
     }
