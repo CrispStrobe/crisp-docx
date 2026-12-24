@@ -12,6 +12,7 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
 - **`Story`** (core): replace the text of the paragraphs in a part of the
   package and keep everything else in place, given links between words.
   `estimate_links` and `word_ranges` (align) supply such links without a model.
+- `crisp-translate` also translates footnotes, endnotes, headers and footers.
 - `crisp-translate` sends equal paragraphs to the model only once.
 - **Machine contract `crisp-docx/1`**: global `--json` on every subcommand
   prints one envelope line — `{"ok":true,"contract":"crisp-docx/1","command",…,"result",…,"warnings":[…]}`

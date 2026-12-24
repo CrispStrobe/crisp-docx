@@ -20,6 +20,7 @@
 use std::ops::Range;
 
 use crate::error::{Error, Result};
+use crate::ns::{PART_DOCUMENT, PART_DOCUMENT_RELS};
 use crate::package::Package;
 use crate::xml_tree::{escape, unescape, Document, Elem, Node};
 
@@ -57,6 +58,41 @@ pub struct Story {
 }
 
 impl Story {
+    /// The parts with text that readers see: the main text first, then its
+    /// footnotes, endnotes, headers and footers. Comments are not among them.
+    pub fn parts(pkg: &Package) -> Result<Vec<String>> {
+        let mut out = vec![PART_DOCUMENT.to_string()];
+        let Some(rels) = pkg.get_part(PART_DOCUMENT_RELS) else {
+            return Ok(out);
+        };
+        let rels = Document::parse(rels, PART_DOCUMENT_RELS)?;
+        for kind in ["footnotes", "endnotes", "header", "footer"] {
+            let mut parts: Vec<String> = Vec::new();
+            for rel in rels.root.elems() {
+                let attr = |name: &[u8]| unescape(rel.attr(name).unwrap_or_default());
+                if attr(b"Type").rsplit('/').next() != Some(kind) {
+                    continue;
+                }
+                let target = attr(b"Target");
+                let part = match target.strip_prefix('/') {
+                    Some(absolute) => absolute.to_string(),
+                    None => format!("word/{}", target.trim_start_matches("./")),
+                };
+                if pkg.get_part(&part).is_some() && !parts.contains(&part) {
+                    parts.push(part);
+                }
+            }
+            parts.sort();
+            out.extend(parts);
+        }
+        Ok(out)
+    }
+
+    /// The path of the part.
+    pub fn part(&self) -> &str {
+        &self.part
+    }
+
     /// Parse a part of the package.
     pub fn open(pkg: &Package, part: &str) -> Result<Self> {
         let bytes = pkg.get_part(part).ok_or_else(|| Error::InvalidPackage {
@@ -1342,6 +1378,47 @@ mod tests {
             .unwrap();
         let expected = xml.replace("Outer", "Außen").replace("Box", "Kasten");
         assert_eq!(body(&story), expected);
+    }
+
+    #[test]
+    fn a_footnote_keeps_its_number_in_front() {
+        let number = "<w:r><w:footnoteRef/></w:r>";
+        let source = format!("{number}{}{}", t(" See "), t("above."));
+        assert_eq!(
+            translate(&source, "Siehe oben.", "See=oben above=Siehe"),
+            format!("{number}{}", t(" Siehe oben."))
+        );
+    }
+
+    #[test]
+    fn parts_follow_the_relationships() {
+        let mut pkg = Package::new();
+        assert_eq!(Story::parts(&pkg).unwrap(), ["word/document.xml"]);
+        let rel = |kind: &str, target: &str| {
+            format!("<Relationship Type=\"http://x/relationships/{kind}\" Target=\"{target}\"/>")
+        };
+        let rels = [
+            rel("footer", "footer1.xml"),
+            rel("header", "header2.xml"),
+            rel("header", "/word/header1.xml"),
+            rel("header", "missing.xml"),
+            rel("comments", "comments.xml"),
+            rel("footnotes", "./footnotes.xml"),
+            rel("footnotes", "footnotes.xml"),
+        ];
+        let rels = format!("<Relationships>{}</Relationships>", rels.concat());
+        pkg.set_part(PART_DOCUMENT_RELS, rels.into_bytes());
+        let names = ["footnotes", "header1", "header2", "footer1"].map(|n| format!("word/{n}.xml"));
+        for part in names
+            .iter()
+            .map(String::as_str)
+            .chain(["word/comments.xml"])
+        {
+            pkg.set_part(part, Vec::new());
+        }
+        let parts = Story::parts(&pkg).unwrap();
+        assert_eq!(parts[0], "word/document.xml");
+        assert_eq!(parts[1..], names);
     }
 
     #[test]

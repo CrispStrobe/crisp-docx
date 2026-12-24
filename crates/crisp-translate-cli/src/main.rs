@@ -3,7 +3,8 @@
 //!
 //!     input.docx
 //!       │
-//!       ├─ crisp_docx_core::Story::texts        text of every paragraph
+//!       ├─ crisp_docx_core::Story::texts        text of every paragraph, also in
+//!       │     notes, headers and footers
 //!       │
 //!       ├─ crisp-docx-llm::LlmTranslator        translate each text
 //!       │     (cloud or local providers, fallback chain)
@@ -155,9 +156,22 @@ async fn main() -> Result<()> {
     // ── Step 1: open the package and extract paragraphs ───────────────
     let mut pkg = crisp_docx_core::open(&cli.input)
         .with_context(|| format!("opening {}", cli.input.display()))?;
-    let mut story =
-        Story::open(&pkg, PART_DOCUMENT).context("reading paragraphs from word/document.xml")?;
-    let paragraphs = story.texts();
+    let mut stories: Vec<Story> = Vec::new();
+    let mut paragraphs: Vec<String> = Vec::new();
+    // Name of each paragraph for messages: "12", "footnotes.xml 3".
+    let mut names: Vec<String> = Vec::new();
+    for part in Story::parts(&pkg).context("reading the parts of the document")? {
+        let story =
+            Story::open(&pkg, &part).with_context(|| format!("reading paragraphs from {part}"))?;
+        let texts = story.texts();
+        names.extend((0..texts.len()).map(|i| match part.strip_prefix("word/") {
+            _ if part == PART_DOCUMENT => format!("{i:03}"),
+            Some(file) => format!("{file} {i:03}"),
+            None => format!("{part} {i:03}"),
+        }));
+        paragraphs.extend(texts);
+        stories.push(story);
+    }
     info!(
         "extracted {} paragraph(s) from {}",
         paragraphs.len(),
@@ -165,8 +179,8 @@ async fn main() -> Result<()> {
     );
 
     if cli.dry_run {
-        for (i, t) in paragraphs.iter().enumerate() {
-            println!("[{i:03}] {t}");
+        for (name, t) in names.iter().zip(&paragraphs) {
+            println!("[{name}] {t}");
         }
         return Ok(());
     }
@@ -229,14 +243,17 @@ async fn main() -> Result<()> {
     let mut translations: Vec<Option<Translation>> = vec![None; paragraphs.len()];
     let mut succeeded = 0;
     for &i in &with_words {
+        let name = &names[i];
         let text = match &answers[text_index[paragraphs[i].trim()]] {
             Ok(text) if !text.trim().is_empty() => text.clone(),
             Ok(_) => {
-                eprintln!("warning: paragraph {i}: empty translation, keeping the source text");
+                eprintln!("warning: paragraph {name}: empty translation, keeping the source text");
                 continue;
             }
             Err(e) => {
-                eprintln!("warning: paragraph {i}: not translated, keeping the source text: {e}");
+                eprintln!(
+                    "warning: paragraph {name}: not translated, keeping the source text: {e}"
+                );
                 continue;
             }
         };
@@ -249,7 +266,7 @@ async fn main() -> Result<()> {
         let mut run_formatting = false;
         #[cfg(feature = "align")]
         if let Some(model) = aligner.as_mut() {
-            if let Some(aligned) = align_words(model, i, source, &text) {
+            if let Some(aligned) = align_words(model, name, source, &text) {
                 links = aligned;
                 run_formatting = true;
             }
@@ -270,10 +287,18 @@ async fn main() -> Result<()> {
     );
 
     // ── Step 4: write back ────────────────────────────────────────────
-    story
-        .translate(&translations)
-        .context("writing the translation into word/document.xml")?;
-    story.save(&mut pkg);
+    let mut rest = translations.as_slice();
+    for story in &mut stories {
+        let (own, others) = rest.split_at(story.texts().len());
+        rest = others;
+        if own.iter().all(Option::is_none) {
+            continue;
+        }
+        story
+            .translate(own)
+            .with_context(|| format!("writing the translation into {}", story.part()))?;
+        story.save(&mut pkg);
+    }
     crisp_docx_core::save(&pkg, &cli.output)
         .with_context(|| format!("saving to {}", cli.output.display()))?;
     info!("wrote {}", cli.output.display());
@@ -301,7 +326,7 @@ fn open_aligner(path: Option<&std::path::Path>) -> Result<crispembed::CrispEmbed
 #[cfg(feature = "align")]
 fn align_words(
     model: &mut crispembed::CrispEmbed,
-    paragraph: usize,
+    paragraph: &str,
     source: &str,
     translation: &str,
 ) -> Option<Vec<(usize, usize)>> {
