@@ -21,6 +21,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
@@ -30,8 +31,20 @@ use crisp_docx_core::ns::PART_DOCUMENT;
 use crisp_docx_core::{Story, Translation, WordLinks};
 use crisp_docx_llm::{LlmTranslator, ProviderConfig, ProviderKind};
 
+/// Exit code if the output was written but some paragraphs are not translated.
+const EXIT_INCOMPLETE: u8 = 3;
+
+/// Stop if this many paragraphs fail and none has worked.
+const HOPELESS: usize = 5;
+
 #[derive(Parser)]
-#[command(name = "crisp-translate", about, version)]
+#[command(
+    name = "crisp-translate",
+    about,
+    version,
+    after_help = "Exit codes: 0 done, 1 error and no output, 2 wrong arguments, \
+                  3 output written but some paragraphs are not translated"
+)]
 struct Cli {
     /// Input .docx path.
     input: PathBuf,
@@ -139,7 +152,7 @@ impl From<ProviderKindArg> for ProviderKind {
 }
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
-async fn main() -> Result<()> {
+async fn main() -> Result<ExitCode> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
@@ -182,7 +195,7 @@ async fn main() -> Result<()> {
         for (name, t) in names.iter().zip(&paragraphs) {
             println!("[{name}] {t}");
         }
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
 
     // ── Step 2: build the LLM translator ──────────────────────────────
@@ -245,11 +258,7 @@ async fn main() -> Result<()> {
     for &i in &with_words {
         let name = &names[i];
         let text = match &answers[text_index[paragraphs[i].trim()]] {
-            Ok(text) if !text.trim().is_empty() => text.clone(),
-            Ok(_) => {
-                eprintln!("warning: paragraph {name}: empty translation, keeping the source text");
-                continue;
-            }
+            Ok(text) => text.clone(),
             Err(e) => {
                 eprintln!(
                     "warning: paragraph {name}: not translated, keeping the source text: {e}"
@@ -285,6 +294,7 @@ async fn main() -> Result<()> {
         "{succeeded}/{} paragraph(s) translated successfully",
         with_words.len()
     );
+    let failed = with_words.len() - succeeded;
 
     // ── Step 4: write back ────────────────────────────────────────────
     let mut rest = translations.as_slice();
@@ -303,7 +313,14 @@ async fn main() -> Result<()> {
         .with_context(|| format!("saving to {}", cli.output.display()))?;
     info!("wrote {}", cli.output.display());
 
-    Ok(())
+    if failed > 0 {
+        eprintln!(
+            "warning: {failed} of {} paragraph(s) are not translated",
+            with_words.len()
+        );
+        return Ok(ExitCode::from(EXIT_INCOMPLETE));
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Load the alignment model and check that it can align words: some models,
@@ -362,7 +379,7 @@ async fn translate_with_concurrency(
     let done = AtomicUsize::new(0);
     let total = texts.len();
     let started = Instant::now();
-    let outs: Vec<_> = stream::iter(texts.iter())
+    let mut answers = stream::iter(texts.iter())
         .map(|t| {
             let done = &done;
             async move {
@@ -383,9 +400,18 @@ async fn translate_with_concurrency(
                 r
             }
         })
-        .buffered(concurrency.max(1))
-        .collect()
-        .await;
+        .buffered(concurrency.max(1));
+
+    let mut outs = Vec::with_capacity(total);
+    while let Some(answer) = answers.next().await {
+        outs.push(answer);
+        let enough = outs.len() == total.min(HOPELESS);
+        if enough && outs.iter().all(std::result::Result::is_err) {
+            if let Some(Err(e)) = outs.pop() {
+                anyhow::bail!("no paragraph could be translated, nothing written: {e}");
+            }
+        }
+    }
     Ok(outs)
 }
 
@@ -420,7 +446,7 @@ fn auto_pick_providers() -> Vec<ProviderKindArg> {
 fn build_provider_config(kind: ProviderKindArg, model: Option<String>) -> Result<ProviderConfig> {
     let (api_key_env, default_model): (Option<&str>, &str) = match kind {
         ProviderKindArg::Openai => (Some("OPENAI_API_KEY"), "gpt-4o-mini"),
-        ProviderKindArg::Anthropic => (Some("ANTHROPIC_API_KEY"), "claude-3-5-sonnet-20241022"),
+        ProviderKindArg::Anthropic => (Some("ANTHROPIC_API_KEY"), "claude-sonnet-5-6"),
         ProviderKindArg::Groq => (Some("GROQ_API_KEY"), "llama-3.3-70b-versatile"),
         ProviderKindArg::Ollama => (None, "llama3.2"),
         ProviderKindArg::Openrouter => (

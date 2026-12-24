@@ -93,6 +93,16 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
   for PR wheels.
 
 ### Fixed
+- **A rate limit or a busy server left paragraphs untranslated.** Such requests
+  are now retried, for as long as `Retry-After` says or 1, 2, 4 … seconds.
+- **Translations that were cut off at the token limit went into the document.**
+  They are errors now, as are refused and empty answers, so the next provider in
+  the chain gets a try.
+- **`crisp-translate` exited with 0 when paragraphs had failed.** It now exits
+  with 3, and stops without output if the first five all fail.
+- An error message with non-ASCII text could end the run with a panic.
+- Anthropic: the default model was retired; it is now `claude-sonnet-5-6`. The
+  request no longer has a `temperature`, which current models reject.
 - **`crisp-translate` lost everything in a translated paragraph that is not
   text**: hyperlinks, images, endnote and comment marks, formulas and page
   breaks. Fields became plain text, and footnote marks went to the end of the

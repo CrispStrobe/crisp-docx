@@ -2,7 +2,8 @@
 //!
 //! [`LlmTranslator`] holds an ordered list of providers and tries each in
 //! turn. The first successful response wins. On a fatal error from one
-//! provider, the next is tried. If they all fail, the last error is
+//! provider, the next is tried. Rate limits and overload are retried by the
+//! provider first; cut-off, refused and empty answers count as errors. If they all fail, the last error is
 //! bubbled up via [`Error::AllProvidersFailed`].
 
 use crate::providers::{Language, Provider, ProviderConfig, TranslateOptions};
@@ -90,8 +91,16 @@ impl LlmTranslator {
         let src = Language::parse(src_lang);
         let tgt = Language::parse(tgt_lang);
         let mut last_err: Option<Error> = None;
-        for p in &self.providers {
-            match p.translate(text, &src, &tgt, &opts).await {
+        for (i, p) in self.providers.iter().enumerate() {
+            let is_last = i + 1 == self.providers.len();
+            opts.retries = self.options.retries.min(if is_last { u32::MAX } else { 2 });
+            let result = match p.translate(text, &src, &tgt, &opts).await {
+                Ok(out) if out.trim().is_empty() && !text.trim().is_empty() => {
+                    Err(Error::Empty(p.name()))
+                }
+                result => result,
+            };
+            match result {
                 Ok(out) => return Ok(out),
                 Err(e) => {
                     tracing::debug!(provider = p.name(), error = %e, "translate failed");

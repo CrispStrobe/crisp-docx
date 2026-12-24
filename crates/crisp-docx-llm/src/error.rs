@@ -36,6 +36,18 @@ pub enum Error {
         reason: String,
     },
 
+    /// The answer reached the token limit, so its end is missing.
+    #[error("{0} cut off the translation at the token limit")]
+    Truncated(&'static str),
+
+    /// The model or its safety filter declined to translate the text.
+    #[error("{0} declined to translate the text")]
+    Refused(&'static str),
+
+    /// The answer has no text although the source does.
+    #[error("{0} returned an empty translation")]
+    Empty(&'static str),
+
     /// Caller asked for translation but no providers were configured.
     #[error("no providers configured — call add_provider() first")]
     NoProviders,

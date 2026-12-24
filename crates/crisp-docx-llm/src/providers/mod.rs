@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::Error;
 
 mod anthropic;
+mod http;
 #[cfg(feature = "nmt")]
 pub mod nmt;
 mod ollama;
@@ -68,7 +69,7 @@ pub struct ProviderConfig {
     pub kind: ProviderKind,
     /// API key. Required for OpenAI, Anthropic, Groq; ignored for Ollama.
     pub api_key: Option<String>,
-    /// Model name (e.g. `gpt-4o-mini`, `claude-3-5-sonnet-20241022`,
+    /// Model name (e.g. `gpt-4o-mini`, `claude-sonnet-5-6`,
     /// `llama3.2`).
     pub model: String,
     /// Override the default base URL. Use to point OpenAI/Anthropic/Ollama
@@ -383,10 +384,16 @@ pub enum PromptStyle {
 /// LLMTranslator: `temperature=0.3`, `max_tokens=4000`, 60 s timeout.
 #[derive(Debug, Clone)]
 pub struct TranslateOptions {
-    /// Sampling temperature (0.0..1.0). Ignored by NMT backends.
+    /// Sampling temperature (0.0..1.0). Ignored by NMT backends, by Ollama and
+    /// by Anthropic, whose current models reject it.
     pub temperature: f32,
-    /// Maximum tokens the model may emit.
+    /// Maximum tokens the model may emit. A translation that reaches it is an
+    /// error. Ignored by Ollama; at least 16 000 for Anthropic.
     pub max_tokens: u32,
+    /// How often to try again if the server is busy or limits the rate, waiting
+    /// 1, 2, 4 … seconds or as long as it asks for. A provider with another one
+    /// after it in the chain gets at most 2.
+    pub retries: u32,
     /// Prompt style for LLM-backed providers. NMT backends ignore this.
     pub prompt_style: PromptStyle,
 }
@@ -397,6 +404,7 @@ impl Default for TranslateOptions {
             prompt_style: PromptStyle::default(),
             temperature: 0.3,
             max_tokens: 4000,
+            retries: 6,
         }
     }
 }

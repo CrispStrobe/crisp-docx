@@ -221,6 +221,14 @@ Provider auto-pick scans `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
 `GROQ_API_KEY`, etc. in cost / latency order if `--provider` is omitted.
 `--concurrency 4` (default) translates four paragraphs in parallel.
 
+Rate limits, overload and lost connections are retried for up to about a minute,
+or as long as the server asks for, before a paragraph counts as failed. With
+several providers the next one takes over sooner. An answer that is cut off at
+the token limit, refused or empty also counts as failed. A failed paragraph keeps
+its source text. Exit codes: 0 done, 1 error and no output (also if nothing could
+be translated), 2 wrong arguments, 3 output written but some paragraphs are not
+translated.
+
 ### Document translation (offline NMT, no network)
 
 ```bash

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    build_translation_prompt, Language, ModelInfo, Provider, ProviderConfig, TranslateOptions,
+    build_translation_prompt, http, Language, ModelInfo, Provider, ProviderConfig, TranslateOptions,
 };
 use crate::Error;
 
@@ -23,13 +23,7 @@ pub(crate) struct OllamaProvider {
 impl OllamaProvider {
     pub(crate) fn new(cfg: ProviderConfig) -> Result<Self, Error> {
         let base_url = cfg.base_url.unwrap_or_else(|| DEFAULT_BASE.to_string());
-        let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(120))
-            .build()
-            .map_err(|e| Error::Http {
-                provider: "ollama",
-                source: e,
-            })?;
+        let http = http::client("ollama")?;
         Ok(Self {
             model: cfg.model,
             base_url,
@@ -48,6 +42,8 @@ struct GenerateRequest<'a> {
 #[derive(Deserialize)]
 struct GenerateResponse {
     response: String,
+    #[serde(default)]
+    done_reason: Option<String>,
 }
 
 #[async_trait]
@@ -70,51 +66,20 @@ impl Provider for OllamaProvider {
             prompt: &prompt,
             stream: false,
         };
-        let resp = self
-            .http
-            .post(&url)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| Error::Http {
-                provider: "ollama",
-                source: e,
-            })?;
-        let status = resp.status();
-        let bytes = resp.bytes().await.map_err(|e| Error::Http {
-            provider: "ollama",
-            source: e,
-        })?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                provider: "ollama",
-                status: status.as_u16(),
-                body: truncate(String::from_utf8_lossy(&bytes).into_owned(), 400),
-            });
-        }
+        let request = self.http.post(&url).json(&body);
+        let bytes = http::send("ollama", request, opts.retries).await?;
         let parsed: GenerateResponse = serde_json::from_slice(&bytes)?;
+        if parsed.done_reason.as_deref() == Some("length") {
+            return Err(Error::Truncated("ollama"));
+        }
         Ok(parsed.response.trim().to_string())
     }
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>, Error> {
         let url = format!("{}/tags", self.base_url);
-        let resp = self.http.get(&url).send().await.map_err(|e| Error::Http {
-            provider: "ollama",
-            source: e,
-        })?;
-        let status = resp.status();
-        let text = resp.text().await.map_err(|e| Error::Http {
-            provider: "ollama",
-            source: e,
-        })?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                provider: "ollama",
-                status: status.as_u16(),
-                body: truncate(text, 400),
-            });
-        }
-        let v: Value = serde_json::from_str(&text)?;
+        let request = self.http.get(&url);
+        let text = http::send("ollama", request, http::FEW_RETRIES).await?;
+        let v: Value = serde_json::from_slice(&text)?;
         let arr = v
             .get("models")
             .and_then(|d| d.as_array())
@@ -144,16 +109,5 @@ impl Provider for OllamaProvider {
             });
         }
         Ok(out)
-    }
-}
-
-fn truncate(s: String, n: usize) -> String {
-    if s.len() <= n {
-        s
-    } else {
-        let mut t = s;
-        t.truncate(n);
-        t.push('…');
-        t
     }
 }

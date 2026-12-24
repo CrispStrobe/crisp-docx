@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    build_translation_prompt, Language, ModelInfo, Provider, ProviderConfig, TranslateOptions,
+    build_translation_prompt, http, Language, ModelInfo, Provider, ProviderConfig, TranslateOptions,
 };
 use crate::Error;
 
@@ -40,13 +40,7 @@ impl OpenAiProvider {
             .api_key
             .ok_or_else(|| Error::Config(format!("{name} requires api_key")))?;
         let base_url = cfg.base_url.unwrap_or_else(|| default_base.to_string());
-        let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(120))
-            .build()
-            .map_err(|e| Error::Http {
-                provider: name,
-                source: e,
-            })?;
+        let http = http::client(name)?;
         Ok(Self {
             name,
             api_key,
@@ -79,6 +73,8 @@ struct ChatResponse {
 #[derive(Deserialize)]
 struct ChatChoice {
     message: ChatChoiceMessage,
+    #[serde(default)]
+    finish_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -110,34 +106,16 @@ impl Provider for OpenAiProvider {
             temperature: opts.temperature,
             max_tokens: opts.max_tokens,
         };
-        let resp = self
-            .http
-            .post(&url)
-            .bearer_auth(&self.api_key)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| Error::Http {
-                provider: self.name,
-                source: e,
-            })?;
-        let status = resp.status();
-        let bytes = resp.bytes().await.map_err(|e| Error::Http {
-            provider: self.name,
-            source: e,
-        })?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                provider: self.name,
-                status: status.as_u16(),
-                body: truncate(String::from_utf8_lossy(&bytes).into_owned(), 400),
-            });
-        }
+        let request = self.http.post(&url).bearer_auth(&self.api_key).json(&body);
+        let bytes = http::send(self.name, request, opts.retries).await?;
         let chat: ChatResponse = serde_json::from_slice(&bytes)?;
-        let content = chat
-            .choices
-            .into_iter()
-            .next()
+        let choice = chat.choices.into_iter().next();
+        match choice.as_ref().and_then(|c| c.finish_reason.as_deref()) {
+            Some("length") => return Err(Error::Truncated(self.name)),
+            Some("content_filter") => return Err(Error::Refused(self.name)),
+            _ => {}
+        }
+        let content = choice
             .and_then(|c| c.message.content)
             .ok_or_else(|| Error::BadResponse {
                 provider: self.name,
@@ -148,29 +126,9 @@ impl Provider for OpenAiProvider {
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>, Error> {
         let url = format!("{}/models", self.base_url);
-        let resp = self
-            .http
-            .get(&url)
-            .bearer_auth(&self.api_key)
-            .send()
-            .await
-            .map_err(|e| Error::Http {
-                provider: self.name,
-                source: e,
-            })?;
-        let status = resp.status();
-        let body = resp.text().await.map_err(|e| Error::Http {
-            provider: self.name,
-            source: e,
-        })?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                provider: self.name,
-                status: status.as_u16(),
-                body: truncate(body, 400),
-            });
-        }
-        let v: Value = serde_json::from_str(&body)?;
+        let request = self.http.get(&url).bearer_auth(&self.api_key);
+        let body = http::send(self.name, request, http::FEW_RETRIES).await?;
+        let v: Value = serde_json::from_slice(&body)?;
         let arr = v
             .get("data")
             .and_then(|d| d.as_array())
@@ -199,16 +157,5 @@ impl Provider for OpenAiProvider {
             });
         }
         Ok(out)
-    }
-}
-
-fn truncate(s: String, n: usize) -> String {
-    if s.len() <= n {
-        s
-    } else {
-        let mut t = s;
-        t.truncate(n);
-        t.push('…');
-        t
     }
 }

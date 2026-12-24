@@ -69,8 +69,7 @@ async fn live_anthropic_translates_to_german() {
         .add_provider(ProviderConfig {
             kind: ProviderKind::Anthropic,
             api_key: Some(key),
-            model: std::env::var("ANTHROPIC_MODEL")
-                .unwrap_or_else(|_| "claude-3-5-sonnet-20241022".into()),
+            model: std::env::var("ANTHROPIC_MODEL").unwrap_or_else(|_| "claude-sonnet-5-6".into()),
             base_url: None,
         })
         .unwrap();
