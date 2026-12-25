@@ -94,12 +94,11 @@ impl LlmTranslator {
         for (i, p) in self.providers.iter().enumerate() {
             let is_last = i + 1 == self.providers.len();
             opts.retries = self.options.retries.min(if is_last { u32::MAX } else { 2 });
-            let result = match p.translate(text, &src, &tgt, &opts).await {
-                Ok(out) if out.trim().is_empty() && !text.trim().is_empty() => {
-                    Err(Error::Empty(p.name()))
-                }
-                result => result,
-            };
+            let mut result = check(p.name(), text, p.translate(text, &src, &tgt, &opts).await);
+            if matches!(result, Err(Error::NotATranslation { .. })) {
+                // Models vary their answers.
+                result = check(p.name(), text, p.translate(text, &src, &tgt, &opts).await);
+            }
             match result {
                 Ok(out) => return Ok(out),
                 Err(e) => {
@@ -165,6 +164,30 @@ impl LlmTranslator {
     }
 }
 
+/// Turns an answer that cannot be a translation of `text` into an error.
+fn check(
+    provider: &'static str,
+    text: &str,
+    result: Result<String, Error>,
+) -> Result<String, Error> {
+    let out = result?;
+    if text.trim().is_empty() {
+        return Ok(out);
+    }
+    if out.trim().is_empty() {
+        return Err(Error::Empty(provider));
+    }
+    // Bytes of the source, since one Chinese character can be a whole word.
+    if out.chars().count() > 40 + 3 * text.len() {
+        let answer = out.split_whitespace().collect::<Vec<_>>().join(" ");
+        return Err(Error::NotATranslation {
+            provider,
+            answer: answer.chars().take(80).collect(),
+        });
+    }
+    Ok(out)
+}
+
 impl Default for LlmTranslator {
     fn default() -> Self {
         Self::new()
@@ -194,6 +217,22 @@ mod tests {
         let p = build_translation_prompt("Hello.", &en, &de, PromptStyle::Fluent);
         assert!(p.contains("natural, fluent"));
         assert!(!p.contains("Preserve the word order"));
+    }
+
+    #[test]
+    fn answers_that_are_no_translation() {
+        let of = |text: &str, out: &str| check("x", text, Ok(out.to_string()));
+        assert!(of("Source", "المصدر").is_ok());
+        assert!(of("GmbH", "Gesellschaft mit beschränkter Haftung").is_ok());
+        assert!(of("中华人民共和国", "The People's Republic of China").is_ok());
+        assert!(matches!(of("Source", " \n"), Err(Error::Empty(_))));
+        let asked =
+            "Please provide the text you would like me to translate from English to Arabic.";
+        let err = of("Source", asked).unwrap_err();
+        assert!(err.is_about_text());
+        assert!(err.to_string().contains("Please provide the text"));
+        // As part of a text that has this length anyway it is fine.
+        assert!(of("Please provide the text that we have to translate.", asked).is_ok());
     }
 
     #[test]

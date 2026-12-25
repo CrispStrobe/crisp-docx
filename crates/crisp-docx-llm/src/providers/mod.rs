@@ -244,6 +244,8 @@ impl Language {
             "el" => "GR",
             "ar" => "SA",
             "he" => "IL",
+            "fa" => "IR",
+            "ur" => "PK",
             "zh" => "CN",
             "ja" => "JP",
             "ko" => "KR",
@@ -303,6 +305,8 @@ fn name_for_code(code: &str) -> Option<&'static str> {
         "tr" => Some("Turkish"),
         "ar" => Some("Arabic"),
         "he" => Some("Hebrew"),
+        "fa" => Some("Persian"),
+        "ur" => Some("Urdu"),
         "zh" => Some("Chinese"),
         "ja" => Some("Japanese"),
         "ko" => Some("Korean"),
@@ -344,6 +348,8 @@ fn code_for_name(name: &str) -> Option<&'static str> {
         "turkish" | "türkçe" | "turkce" => "tr",
         "arabic" | "العربية" => "ar",
         "hebrew" | "עברית" => "he",
+        "persian" | "farsi" | "فارسی" => "fa",
+        "urdu" | "اردو" => "ur",
         "chinese" | "中文" | "mandarin" => "zh",
         "japanese" | "日本語" => "ja",
         "korean" | "한국어" => "ko",
@@ -474,6 +480,8 @@ mod tests {
             ("de-AT", "de-AT"),
             ("pt_PT", "pt-PT"),
             ("zh-Hant-TW", "zh-Hant-TW"),
+            ("Farsi", "fa-IR"),
+            ("ur", "ur-PK"),
         ] {
             assert_eq!(Language::locale(s).as_deref(), Some(locale), "{s}");
         }

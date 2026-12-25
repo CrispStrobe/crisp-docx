@@ -17,6 +17,11 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
   until all is done. An output folder that cannot be written to is noticed before
   the first request.
 - `crisp-translate` also translates footnotes, endnotes, headers and footers.
+- `crisp-translate --skip-notes` leaves footnotes and endnotes in the source
+  language.
+- `crisp-translate` changes the writing direction for translations into and out of
+  Arabic, Hebrew, Persian, Urdu and other right-to-left languages
+  (`set_direction` in core): paragraphs, characters, table columns and sections.
 - `crisp-translate` accepts languages with a region, such as `de-AT`.
 - `crisp-translate` sends equal paragraphs to the model only once.
 - **Machine contract `crisp-docx/1`**: global `--json` on every subcommand
@@ -100,6 +105,9 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
 ### Fixed
 - **A rate limit or a busy server left paragraphs untranslated.** Such requests
   are now retried, for as long as `Retry-After` says or 1, 2, 4 … seconds.
+- **Answers such as "Please provide the text you would like me to translate" went
+  into the document** when a small model got a single word. An answer that is much
+  too long for its source is asked for once more and then counts as failed.
 - **Translations that were cut off at the token limit went into the document.**
   They are errors now, as are refused and empty answers, so the next provider in
   the chain gets a try.

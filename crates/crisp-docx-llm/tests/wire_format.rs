@@ -558,3 +558,25 @@ async fn cut_off_refused_and_empty_answers_are_errors() {
         assert!(error.to_string().contains(expected), "{kind:?}: {error}");
     }
 }
+
+#[tokio::test]
+async fn an_answer_that_asks_for_the_text_is_no_translation() {
+    let chat = "Please provide the text you would like me to translate from English to German.";
+    for (times, expected) in [(1, Some("Hallo.")), (2, None)] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(openai_answer(chat, "stop"))
+            .up_to_n_times(times)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(openai_answer("Hallo.", "stop"))
+            .mount(&server)
+            .await;
+        let result = translate(ProviderKind::OpenAi, &server).await;
+        match expected {
+            Some(text) => assert_eq!(result.unwrap(), text),
+            None => assert!(result.unwrap_err().to_string().contains("Please provide")),
+        }
+    }
+}

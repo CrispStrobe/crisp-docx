@@ -226,7 +226,9 @@ has to be named.
 Rate limits, overload and lost connections are retried for up to about a minute,
 or as long as the server asks for, before a paragraph counts as failed. With
 several providers the next one takes over sooner. An answer that is cut off at
-the token limit, refused or empty also counts as failed. A failed paragraph keeps
+the token limit, refused or empty also counts as failed. So does one that is
+much too long for its source, as when a small model answers a one-word table cell
+with "Please provide the text"; the model gets a second try first. A failed paragraph keeps
 its source text. After five failures in a row that are not about the text itself, the
 rest is not tried.
 
@@ -237,8 +239,14 @@ provider: only what is missing is translated. The file is deleted when all is do
 The translated text is marked as the target language, so that Word checks its spelling
 and hyphenates by the right rules. Text marked as a third language keeps its mark. Choose
 a variant with `--target-lang de-AT`, or with `--target-locale de-CH` if the language has
-a name such as "Swiss German". For Arabic, Hebrew and other right-to-left languages the
-direction of the paragraphs is not changed.
+a name such as "Swiss German".
+
+Translations into Arabic, Hebrew, Persian, Urdu and other languages written from right to
+left also turn the paragraphs, the order of table columns and the pages; translations out
+of them turn it back. Names and addresses in Latin letters keep their direction.
+
+`--skip-notes` leaves footnotes and endnotes in the source language, for example if they
+are mostly references.
 
 Exit codes: 0 done, 1 error and no output (also if nothing could
 be translated), 2 wrong arguments, 3 output written but some paragraphs are not
@@ -286,9 +294,9 @@ cargo build --release -p crisp-translate-cli --features full
 
 What is not text is kept with and without that flag: hyperlinks, images, footnote, endnote and comment marks, formulas, fields such as page references, page breaks, bookmarks, content controls, tabs and tracked changes move to the matching place in the translation. Without the flag that place is an estimate from names, numbers, sentence ends and word counts, so a link or note mark can sit a few words off, and each paragraph is formatted evenly. If the translation has no counterpart for a field, the field keeps its old text. Paragraphs without words are not sent to the model.
 
-The main text, tables, text boxes, footnotes, endnotes, headers and footers are translated. Comments stay in the source language.
+The main text, tables, text boxes, footnotes, endnotes, headers and footers are translated; `--skip-notes` leaves out the notes. Comments stay in the source language.
 
-`--align-model` takes two kinds of GGUF. A word aligner made from `awesome-align-with-co` places formatting best; [CrispEmbed's guide](https://github.com/CrispStrobe/CrispEmbed/blob/main/docs/word-alignment.md) shows how to convert it. General multilingual encoders such as the MiniLM above work without conversion. `granite-embedding-97m-multilingual-r2` works too, but placed formatting slightly worse than MiniLM in our test. Decoder models do not work here.
+`--align-model` takes two kinds of GGUF. A word aligner made from `awesome-align-with-co` places formatting best; [download it ready to use](https://huggingface.co/cstr/awesome-align-co-GGUF) or [convert it yourself](https://github.com/CrispStrobe/CrispEmbed/blob/main/docs/word-alignment.md). General multilingual encoders such as the MiniLM above work without conversion. `granite-embedding-97m-multilingual-r2` works too, but placed formatting slightly worse than MiniLM in our test. Decoder models do not work here.
 
 On 469 French-English and Romanian-English sentences with one formatted span each, the character-level F1 of the formatted span was 81 with awesome-align and 77 with MiniLM. The previous aligner reached 70 with MiniLM.
 

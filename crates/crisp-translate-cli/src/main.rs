@@ -28,7 +28,7 @@ use clap::{Parser, ValueEnum};
 
 use crisp_docx_align::{estimate_links, word_ranges};
 use crisp_docx_core::ns::PART_DOCUMENT;
-use crisp_docx_core::{Story, Translation, WordLinks};
+use crisp_docx_core::{is_right_to_left, Story, Translation, WordLinks};
 use crisp_docx_llm::{Language, LlmTranslator, ProviderConfig, ProviderKind};
 
 mod progress;
@@ -69,6 +69,11 @@ struct Cli {
     /// `--target-lang`.
     #[arg(long, value_name = "TAG")]
     target_locale: Option<String>,
+
+    /// Leave footnotes and endnotes in the source language. They are often
+    /// references, which should stay as they are.
+    #[arg(long)]
+    skip_notes: bool,
 
     /// LLM provider. Multiple `--provider` flags chain as fallbacks
     /// (first one tried first). When omitted, all providers whose API key
@@ -183,9 +188,14 @@ async fn main() -> Result<ExitCode> {
     let mut paragraphs: Vec<String> = Vec::new();
     // Name of each paragraph for messages: "12", "footnotes.xml 3".
     let mut names: Vec<String> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
     for part in Story::parts(&pkg).context("reading the parts of the document")? {
         let story =
             Story::open(&pkg, &part).with_context(|| format!("reading paragraphs from {part}"))?;
+        if cli.skip_notes && story.is_notes() {
+            skipped.push(part);
+            continue;
+        }
         let texts = story.texts();
         names.extend((0..texts.len()).map(|i| match part.strip_prefix("word/") {
             _ if part == PART_DOCUMENT => format!("{i:03}"),
@@ -324,12 +334,17 @@ async fn main() -> Result<ExitCode> {
     match locale.or_else(|| Language::locale(&cli.target_lang)) {
         Some(to) => {
             let from = Language::locale(&cli.source_lang);
-            crisp_docx_core::set_language(&mut pkg, from.as_deref(), &to)
+            crisp_docx_core::set_language(&mut pkg, from.as_deref(), &to, &skipped)
                 .context("marking the text as the target language")?;
+            let right_to_left = is_right_to_left(&to);
+            if right_to_left || from.as_deref().is_some_and(is_right_to_left) {
+                crisp_docx_core::set_direction(&mut pkg, right_to_left)
+                    .context("changing the writing direction")?;
+            }
         }
         None => eprintln!(
             "warning: Word will check the spelling as before the translation, because the \
-             language tag of {:?} is not known. Set it with --target-locale, e.g. de-AT",
+             language tag of {:?} is not known. The writing direction stays, too. Set it with --target-locale, e.g. de-AT",
             cli.target_lang
         ),
     }

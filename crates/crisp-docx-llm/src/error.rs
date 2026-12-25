@@ -48,6 +48,16 @@ pub enum Error {
     #[error("{0} returned an empty translation")]
     Empty(&'static str),
 
+    /// The answer is far longer than a translation can be. A small model tends to
+    /// ask for the text if that is just one word.
+    #[error("{provider} did not translate the text but answered: {answer}")]
+    NotATranslation {
+        /// Provider name.
+        provider: &'static str,
+        /// The beginning of the answer.
+        answer: String,
+    },
+
     /// Caller asked for translation but no providers were configured.
     #[error("no providers configured — call add_provider() first")]
     NoProviders,
@@ -78,7 +88,10 @@ impl Error {
     /// Otherwise it is about the service: no connection, no quota, a wrong key.
     pub fn is_about_text(&self) -> bool {
         match self {
-            Error::Truncated(_) | Error::Refused(_) | Error::Empty(_) => true,
+            Error::Truncated(_)
+            | Error::Refused(_)
+            | Error::Empty(_)
+            | Error::NotATranslation { .. } => true,
             Error::AllProvidersFailed { last } => last.is_about_text(),
             _ => false,
         }

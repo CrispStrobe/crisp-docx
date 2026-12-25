@@ -93,6 +93,11 @@ impl Story {
         &self.part
     }
 
+    /// Whether these are the footnotes or the endnotes.
+    pub fn is_notes(&self) -> bool {
+        matches!(self.doc.root.local(), b"footnotes" | b"endnotes")
+    }
+
     /// Parse a part of the package.
     pub fn open(pkg: &Package, part: &str) -> Result<Self> {
         let bytes = pkg.get_part(part).ok_or_else(|| Error::InvalidPackage {

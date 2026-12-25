@@ -215,18 +215,18 @@ fn step_name(s: &Step) -> &'static str {
 // ---------------------------------------------------------------------------
 // context and navigation
 
-struct Cx {
+pub(crate) struct Cx {
     /// `w:` (or whatever prefix binds the main namespace, plus colon).
     w: Vec<u8>,
 }
 
 impl Cx {
-    fn new(doc: &Document) -> Self {
+    pub(crate) fn new(doc: &Document) -> Self {
         let mut w = doc.prefix_for(W).unwrap_or_else(|| b"w".to_vec());
         w.push(b':');
         Cx { w }
     }
-    fn n(&self, local: &str) -> Vec<u8> {
+    pub(crate) fn n(&self, local: &str) -> Vec<u8> {
         let mut v = self.w.clone();
         v.extend_from_slice(local.as_bytes());
         v
@@ -587,7 +587,7 @@ fn isolate(p: &mut Elem, cx: &Cx, s: usize, e: usize) -> Vec<Vec<usize>> {
 // ---------------------------------------------------------------------------
 // ordered property insertion
 
-const RPR_ORDER: &[&str] = &[
+pub(crate) const RPR_ORDER: &[&str] = &[
     "rStyle",
     "rFonts",
     "b",
@@ -630,7 +630,7 @@ const RPR_ORDER: &[&str] = &[
     "rPrChange",
 ];
 
-const PPR_ORDER: &[&str] = &[
+pub(crate) const PPR_ORDER: &[&str] = &[
     "pStyle",
     "keepNext",
     "keepLines",
@@ -669,8 +669,38 @@ const PPR_ORDER: &[&str] = &[
     "pPrChange",
 ];
 
+pub(crate) const SECT_ORDER: &[&str] = &[
+    "headerReference",
+    "footerReference",
+    "footnotePr",
+    "endnotePr",
+    "type",
+    "pgSz",
+    "pgMar",
+    "paperSrc",
+    "pgBorders",
+    "lnNumType",
+    "pgNumType",
+    "cols",
+    "formProt",
+    "vAlign",
+    "noEndnote",
+    "titlePg",
+    "textDirection",
+    "bidi",
+    "rtlGutter",
+    "docGrid",
+    "printerSettings",
+    "sectPrChange",
+];
+
 /// Get or create child `local` of `parent`, keeping schema order.
-fn ordered_child<'a>(parent: &'a mut Elem, cx: &Cx, local: &str, order: &[&str]) -> &'a mut Elem {
+pub(crate) fn ordered_child<'a>(
+    parent: &'a mut Elem,
+    cx: &Cx,
+    local: &str,
+    order: &[&str],
+) -> &'a mut Elem {
     let name = cx.n(local);
     if let Some(i) = parent.child_index(&name) {
         let Node::Elem(e) = &mut parent.children[i] else {
@@ -1555,30 +1585,6 @@ fn section_format(body: &mut Elem, cx: &Cx, f: &SectionFormat) -> Result<()> {
         ))
     })?;
     let sect = get_mut(body, path);
-    const SECT_ORDER: &[&str] = &[
-        "headerReference",
-        "footerReference",
-        "footnotePr",
-        "endnotePr",
-        "type",
-        "pgSz",
-        "pgMar",
-        "paperSrc",
-        "pgBorders",
-        "lnNumType",
-        "pgNumType",
-        "cols",
-        "formProt",
-        "vAlign",
-        "noEndnote",
-        "titlePg",
-        "textDirection",
-        "bidi",
-        "rtlGutter",
-        "docGrid",
-        "printerSettings",
-        "sectPrChange",
-    ];
     if f.width.is_some() || f.height.is_some() {
         let sz = ordered_child(sect, cx, "pgSz", SECT_ORDER);
         if let Some(v) = f.width {

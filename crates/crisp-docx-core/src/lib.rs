@@ -29,6 +29,7 @@ pub mod xml_tree;
 mod blueprint;
 mod check;
 mod clean_runs;
+mod direction;
 mod footnote_format;
 mod heading_inference;
 mod inline_md;
@@ -53,6 +54,7 @@ mod typography;
 pub use blueprint::{analyze_blueprint, BlueprintSchema, SectionInfo};
 pub use check::{check_package, CheckFinding, CheckReport};
 pub use clean_runs::clean_runs;
+pub use direction::{is_right_to_left, set_direction};
 pub use error::{Error, Result};
 pub use footnote_format::{apply_footnote_format, extract_footnote_format, FootnoteFormat};
 pub use heading_inference::{
