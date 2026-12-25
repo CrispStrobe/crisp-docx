@@ -22,7 +22,7 @@ use quick_xml::events::Event;
 use quick_xml::Reader;
 
 use crate::error::Result;
-use crate::package::Package;
+use crate::package::{resolve_target, Package};
 
 /// Outcome of running [`check_package`]: two ordered lists of
 /// human-readable lines, plus the issues again with the check that raised
@@ -317,29 +317,6 @@ fn check_para_id_uniqueness(pkg: &Package, r: &mut CheckReport) {
     }
 }
 
-fn resolve_relative_target(base: &str, target: &str) -> String {
-    // base examples: "word", "word/_rels", "" (root)
-    if let Some(stripped) = target.strip_prefix('/') {
-        return stripped.to_string();
-    }
-    let combined = if base.is_empty() {
-        target.to_string()
-    } else {
-        format!("{base}/{target}")
-    };
-    let mut resolved: Vec<&str> = Vec::new();
-    for part in combined.split('/') {
-        match part {
-            ".." => {
-                resolved.pop();
-            }
-            "" | "." => {}
-            other => resolved.push(other),
-        }
-    }
-    resolved.join("/")
-}
-
 fn check_rel_targets(pkg: &Package, r: &mut CheckReport) {
     let names: BTreeSet<&str> = pkg.parts().map(|(n, _)| n).collect();
     let mut missing: Vec<(String, String, String)> = Vec::new();
@@ -383,7 +360,7 @@ fn check_rel_targets(pkg: &Package, r: &mut CheckReport) {
                         continue;
                     }
                     if let Some(t) = target {
-                        let full = resolve_relative_target(&base, &t);
+                        let full = resolve_target(&base, &t);
                         if !full.is_empty() && !names.contains(full.as_str()) {
                             missing.push((name.to_string(), t, full));
                         }
@@ -588,15 +565,19 @@ mod tests {
     #[test]
     fn resolve_relative_target_basic() {
         assert_eq!(
-            resolve_relative_target("word", "footnotes.xml"),
+            resolve_target("word", "footnotes.xml"),
             "word/footnotes.xml"
         );
         assert_eq!(
-            resolve_relative_target("word", "/word/footnotes.xml"),
+            resolve_target("word", "/word/footnotes.xml"),
             "word/footnotes.xml"
         );
         assert_eq!(
-            resolve_relative_target("word", "../docProps/core.xml"),
+            resolve_target("word", "/custom/../word/x.xml"),
+            "word/x.xml"
+        );
+        assert_eq!(
+            resolve_target("word", "../docProps/core.xml"),
             "docProps/core.xml"
         );
     }

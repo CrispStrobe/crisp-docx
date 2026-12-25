@@ -38,8 +38,8 @@ use quick_xml::reader::Reader;
 use quick_xml::writer::Writer;
 
 use crate::error::{Error, Result};
-use crate::ns::{PART_DOCUMENT, PART_ENDNOTES, PART_FOOTNOTES};
 use crate::package::Package;
+use crate::story::Story;
 
 /// National quotation-mark convention to normalize to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -270,14 +270,15 @@ pub struct QuoteReport {
 }
 
 /// Rewrite the quotation marks across every text-bearing part of `pkg`
-/// (`word/document.xml`, `word/footnotes.xml`, `word/endnotes.xml`).
+/// (main text, notes, headers and footers).
 pub fn normalize_quotes_in_package(
     pkg: &mut Package,
     style: QuoteStyle,
     opts: QuoteOptions,
 ) -> Result<QuoteReport> {
     let mut report = QuoteReport::default();
-    for part in [PART_DOCUMENT, PART_FOOTNOTES, PART_ENDNOTES] {
+    for part in Story::text_parts(pkg)? {
+        let part = part.as_str();
         let Some(bytes) = pkg.get_part(part).map(|b| b.to_vec()) else {
             continue;
         };

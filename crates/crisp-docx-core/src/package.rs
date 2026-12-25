@@ -202,6 +202,22 @@ impl Package {
     }
 }
 
+/// The part that `target` names in the relationships of a part in the folder `base`.
+pub(crate) fn resolve_target(base: &str, target: &str) -> String {
+    let base = if target.starts_with('/') { "" } else { base };
+    let mut path: Vec<&str> = Vec::new();
+    for step in base.split('/').chain(target.split('/')) {
+        match step {
+            "" | "." => {}
+            ".." => {
+                path.pop();
+            }
+            step => path.push(step),
+        }
+    }
+    path.join("/")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

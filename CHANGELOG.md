@@ -124,6 +124,13 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
   for PR wheels.
 
 ### Fixed
+- `sanitize` works on all parts: headers, footers, building blocks, and comments under
+  unusual names. It removes the lists of editing sessions, the preview picture and the
+  data source of a form letter with its local path, too.
+- `sanitize --metadata` names what stays and may say something about people: document
+  properties of other programs, the base address of links, embedded files.
+- `clean`, `normalize-quotes` and `typography` include headers and footers.
+- `check` accepts absolute targets with `..`.
 - `notes-kind` said "converted" for a document with footnotes and endnotes, though it
   left it as it was. It now says so, and `references_converted` counts what was done.
 - After a conversion of notes, `word/settings.xml` no longer lists separators of the

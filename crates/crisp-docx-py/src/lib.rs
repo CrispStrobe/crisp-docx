@@ -417,6 +417,7 @@ fn sanitize(
     d.set_item("rows_removed", r.rows_removed)?;
     d.set_item("metadata_removed", r.metadata_removed)?;
     d.set_item("rsid_attrs_removed", r.rsid_attrs_removed)?;
+    d.set_item("kept", r.kept)?;
     d.set_item("parts_removed", r.parts_removed)?;
     Ok(d.into())
 }

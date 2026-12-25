@@ -766,6 +766,12 @@ fn cmd_sanitize(args: SanitizeArgs, ctx: &mut Ctx) -> Result<Value, CliError> {
             .as_str()
             .unwrap_or("not written (--dry-run)")
     ));
+    for kept in result["metadata"]["kept"].as_array().into_iter().flatten() {
+        ctx.warn(format!(
+            "not removed: {}",
+            kept.as_str().unwrap_or_default()
+        ));
+    }
     Ok(result)
 }
 

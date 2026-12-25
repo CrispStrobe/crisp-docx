@@ -1,6 +1,5 @@
 //! Strip revision-session tracking attributes (`w14:paraId`, `w:rsidR`, …)
-//! from every `<w:p>` and `<w:r>` element in the document, footnotes, and
-//! endnotes parts.
+//! from the text of a document.
 //!
 //! Word's strict validator rejects documents whose body references session
 //! IDs that aren't listed in `settings.xml`'s `<w:rsids>`. The most common
@@ -18,10 +17,10 @@ use quick_xml::reader::Reader;
 use quick_xml::writer::Writer;
 
 use crate::error::{Error, Result};
-use crate::ns::{PART_DOCUMENT, PART_ENDNOTES, PART_FOOTNOTES};
 use crate::package::Package;
+use crate::sanitize::story_parts;
 
-/// Attribute (qualified-name) keys that we drop from `<w:p>` and `<w:r>`.
+/// Attribute (qualified-name) keys that we drop. The first two are ids of paragraphs.
 const RSID_ATTRS: &[&[u8]] = &[
     b"w14:paraId",
     b"w14:textId",
@@ -34,21 +33,22 @@ const RSID_ATTRS: &[&[u8]] = &[
     b"w:rsidSect",
 ];
 
-/// Strip rsid/paraId tracking attributes from every body, footnote, and
-/// endnote XML part in `pkg`. Returns the total number of attributes
+/// Strip rsid/paraId tracking attributes from the body, notes, headers, footers and
+/// comments in `pkg`. Paragraph ids of comments stay, because the threads and the state
+/// "resolved" refer to them. Returns the total number of attributes
 /// removed (across all parts).
 ///
 /// On `Ok(0)` the package is byte-identical to its input. On `Ok(n > 0)`
 /// the parts have been rewritten in place.
 pub fn strip_rsids(pkg: &mut Package) -> Result<usize> {
     let mut total = 0usize;
-    for part in [PART_DOCUMENT, PART_FOOTNOTES, PART_ENDNOTES] {
-        let Some(bytes) = pkg.get_part(part) else {
+    for part in story_parts(pkg)? {
+        let Some(bytes) = pkg.get_part(&part) else {
             continue;
         };
-        let (rewritten, removed) = strip_rsids_in_xml(bytes, part)?;
+        let (rewritten, removed) = strip_rsids_in_xml(bytes, &part)?;
         if removed > 0 {
-            pkg.set_part(part, rewritten);
+            pkg.set_part(&part, rewritten);
             total += removed;
         }
     }
@@ -67,6 +67,7 @@ fn strip_rsids_in_xml(input: &[u8], part_name: &str) -> Result<(Vec<u8>, usize)>
     let mut writer = Writer::new(Cursor::new(Vec::with_capacity(input.len())));
     let mut buf = Vec::with_capacity(1024);
     let mut removed = 0usize;
+    let mut names = RSID_ATTRS;
 
     loop {
         let event = reader
@@ -77,13 +78,16 @@ fn strip_rsids_in_xml(input: &[u8], part_name: &str) -> Result<(Vec<u8>, usize)>
             })?;
         match event {
             Event::Start(mut e) => {
-                removed += filter_rsid_attrs(&mut e);
+                if e.local_name().as_ref() == b"comments" {
+                    names = &RSID_ATTRS[2..];
+                }
+                removed += filter_rsid_attrs(&mut e, names);
                 writer
                     .write_event(Event::Start(e))
                     .map_err(|e| io_to_xml(e, part_name))?;
             }
             Event::Empty(mut e) => {
-                removed += filter_rsid_attrs(&mut e);
+                removed += filter_rsid_attrs(&mut e, names);
                 writer
                     .write_event(Event::Empty(e))
                     .map_err(|e| io_to_xml(e, part_name))?;
@@ -106,19 +110,18 @@ fn io_to_xml(err: quick_xml::Error, part: &str) -> Error {
     }
 }
 
-/// Walk an element's attributes; drop those whose qualified name appears in
-/// [`RSID_ATTRS`]. Returns the number of attrs removed.
+/// Walk an element's attributes; drop those whose qualified name is in `names`. Returns the number of attrs removed.
 ///
 /// quick-xml requires us to consume the existing attributes, decide on
 /// which to keep, then rebuild the element via [`BytesStart::with_attributes`].
-fn filter_rsid_attrs(start: &mut BytesStart) -> usize {
+fn filter_rsid_attrs(start: &mut BytesStart, names: &[&[u8]]) -> usize {
     // Collect attributes we keep into a vec; quick-xml's iterator can't be
     // mutated in place because attribute parsing borrows from the same
     // backing buffer that `start.set_attributes` would write to.
     let kept: Vec<_> = start
         .attributes()
         .filter_map(|a| a.ok())
-        .filter(|a: &Attribute| !RSID_ATTRS.contains(&a.key.as_ref()))
+        .filter(|a: &Attribute| !names.contains(&a.key.as_ref()))
         .map(|a| (a.key.as_ref().to_owned(), a.value.into_owned()))
         .collect();
     // If nothing changed we can avoid the rebuild.

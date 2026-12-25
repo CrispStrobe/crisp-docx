@@ -181,6 +181,19 @@ impl Story {
         Ok(out)
     }
 
+    /// The main text, notes, headers and footers: what is printed.
+    pub(crate) fn text_parts(pkg: &Package) -> Result<Vec<String>> {
+        let mut parts = crate::sanitize::story_parts(pkg)?;
+        let mut others = related_parts(pkg, PART_DOCUMENT, &["comments"])?;
+        others.push("word/comments.xml".to_string());
+        if let Some(glossary) = Self::glossary_part(pkg)? {
+            others.extend(related_parts(pkg, &glossary, &STORY_KINDS)?);
+            others.push(glossary);
+        }
+        parts.retain(|part| !others.contains(part));
+        Ok(parts)
+    }
+
     /// The charts and SmartArt graphics of a part of [`Story::parts`], with the
     /// shapes that are drawn onto charts.
     pub fn drawing_parts(pkg: &Package, part: &str) -> Result<Vec<String>> {

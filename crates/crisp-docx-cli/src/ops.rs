@@ -325,7 +325,7 @@ pub fn sanitize(pkg: &mut Package, opts: &SanitizeOptions) -> Result<Value, CliE
     });
     let metadata = opts
         .metadata
-        .then(|| json!({ "removed": r.metadata_removed }));
+        .then(|| json!({ "removed": r.metadata_removed, "kept": r.kept }));
     let rsids = opts
         .rsids
         .then(|| json!({ "attrs_removed": r.rsid_attrs_removed }));

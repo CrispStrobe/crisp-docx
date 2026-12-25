@@ -347,14 +347,11 @@ shipped includes:
 
 Next, in this order:
 
-1. **Headers, footers and text boxes in `sanitize` and `normalize-quotes`.** Try both on
-   the collection of awkward Word files as was done for `notes-kind`, where up to 8 of
-   the 20 files with notes had been left as they were; compare text and validator.
-2. **Keep hand-made formatting with `--previous`.** Corrections of the text are kept, but
+1. **Keep hand-made formatting with `--previous`.** Corrections of the text are kept, but
    bold or a link that someone added to the translation is lost; it comes from the source.
-3. **Text without `.`, `!` or `?`** (verse, lists in one paragraph): alignment compares
+2. **Text without `.`, `!` or `?`** (verse, lists in one paragraph): alignment compares
    sentences and has nothing to divide there.
-4. **Styles of converted notes.** `notes-kind` keeps the style of the source, so endnotes
+3. **Styles of converted notes.** `notes-kind` keeps the style of the source, so endnotes
    can look like footnotes. Offer to use the styles of the other kind where they exist.
 
 Doable from this repo's working tree, no external systems required:
