@@ -39,6 +39,7 @@ mod numbers;
 mod pieces;
 mod previous;
 mod progress;
+mod similar;
 use numbers::NumberFormat;
 use previous::Previous;
 use progress::Progress;
@@ -95,7 +96,9 @@ struct Cli {
 
     /// An earlier version of the document and its translation. Paragraphs that have
     /// not changed since then keep that translation, with all corrections made to
-    /// it, and are not sent to the provider.
+    /// it, and are not sent to the provider. A paragraph with small changes is sent
+    /// together with its earlier version and translation, so that the model can keep
+    /// the words.
     #[arg(long, num_args = 2, value_names = ["SOURCE", "TRANSLATION"])]
     previous: Vec<PathBuf>,
 
@@ -408,6 +411,16 @@ async fn main() -> Result<ExitCode> {
     // Of labels such as "Figure 1.2" one goes first and the others follow it.
     // Those that cannot are translated on their own.
     follow_labels(&texts, &mut progress)?;
+    // For texts that have changed a little, what they were before.
+    let examples = previous.as_ref().map(Previous::examples);
+    let earlier: HashMap<&str, (&str, &str)> = match &examples {
+        Some(examples) => {
+            let new = texts.iter().filter(|text| progress.get(text).is_none());
+            new.filter_map(|&text| Some((text, examples.find(text)?)))
+                .collect()
+        }
+        None => HashMap::new(),
+    };
     let mut kinds = HashSet::new();
     let first: Vec<&str> = texts
         .iter()
@@ -416,15 +429,23 @@ async fn main() -> Result<ExitCode> {
         .filter(|text| labels::words(text).map_or(true, |words| kinds.insert(words)))
         .collect();
     let (mut progress, mut errors) =
-        translate_all(&translator, &first, progress, keep_order, &cli).await?;
+        translate_all(&translator, &first, &earlier, progress, keep_order, &cli).await?;
     follow_labels(&texts, &mut progress)?;
     let is_tried = |text: &&str| progress.get(text).is_some() || errors.contains_key(text);
     if first.iter().all(is_tried) {
         let rest: Vec<&str> = texts.iter().copied().filter(|t| !is_tried(t)).collect();
         if !rest.is_empty() {
-            let (all, more) = translate_all(&translator, &rest, progress, keep_order, &cli).await?;
+            let (all, more) =
+                translate_all(&translator, &rest, &earlier, progress, keep_order, &cli).await?;
             progress = all;
             errors.extend(more);
+        }
+    }
+    for (text, &before) in &earlier {
+        let translation = progress.get(text);
+        let kept = translation.and_then(|t| similar::keep_sentences(text, before, t));
+        if let Some(kept) = kept {
+            progress.add(text, kept)?;
         }
     }
     agree_on_labels(&texts, &mut progress)?;
@@ -438,6 +459,7 @@ async fn main() -> Result<ExitCode> {
     let mut translations: Vec<Option<Translation>> = vec![None; paragraphs.len()];
     let mut succeeded = 0;
     let mut untranslated = Vec::new();
+    let mut without_change = Vec::new();
     let mut without_term: Vec<(&str, Vec<&str>)> = Vec::new();
     let mut other_numbers: Vec<String> = Vec::new();
     for &i in &with_words {
@@ -458,6 +480,13 @@ async fn main() -> Result<ExitCode> {
         succeeded += 1;
         if is_untranslated(source, &text) {
             untranslated.push(name.as_str());
+        }
+        let is_ignored = |piece: &&str| {
+            let earlier = earlier.get(piece).map(|(_, to)| *to);
+            earlier.is_some() && earlier == progress.get(piece)
+        };
+        if kept[i].is_none() && pieces::pieces(source).iter().any(is_ignored) {
+            without_change.push(name.as_str());
         }
         let (lost, new) = numbers::changed(source, &text);
         if !lost.is_empty() {
@@ -508,6 +537,14 @@ async fn main() -> Result<ExitCode> {
             "warning: the model returned {} paragraph(s) in the source language: {}",
             untranslated.len(),
             untranslated.join(", ")
+        );
+    }
+    if !without_change.is_empty() {
+        eprintln!(
+            "warning: check {} paragraph(s) that have changed in the source but have the same \
+             translation as before: {}",
+            without_change.len(),
+            without_change.join(", ")
         );
     }
     for change in other_numbers {
@@ -736,6 +773,7 @@ fn restore_references(texts: &[&str], progress: &mut Progress) -> Result<()> {
 async fn translate_all<'a>(
     translator: &LlmTranslator,
     texts: &[&'a str],
+    earlier: &HashMap<&str, (&str, &str)>,
     mut progress: Progress,
     keep_order: bool,
     cli: &Cli,
@@ -747,8 +785,19 @@ async fn translate_all<'a>(
     let started = std::time::Instant::now();
     let mut answers = stream::iter(texts)
         .map(|&text| async move {
-            let answer = translator.translate_text_with(text, src, tgt, keep_order);
-            (text, answer.await)
+            let answer = match earlier.get(text) {
+                Some(&earlier) => {
+                    translator
+                        .translate_changed_text(text, earlier, src, tgt, keep_order)
+                        .await
+                }
+                None => {
+                    translator
+                        .translate_text_with(text, src, tgt, keep_order)
+                        .await
+                }
+            };
+            (text, answer)
         })
         .buffer_unordered(cli.concurrency.max(1));
 

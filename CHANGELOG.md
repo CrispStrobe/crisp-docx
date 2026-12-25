@@ -22,7 +22,9 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
   the descriptions of images and tables, and the hints in content controls.
 - `crisp-translate --previous SOURCE TRANSLATION` translates a new version of a
   document. Unchanged paragraphs keep their translation with all corrections and are
-  not sent to the provider. `matching_parts` and `Story::paragraph_ids` (core) help to
+  not sent to the provider. Those with small changes are sent with their earlier
+  version and its translation (`translate_changed_text` in llm), so that the model can
+  keep the words. `matching_parts` and `Story::paragraph_ids` (core) help to
   compare two versions.
 - `crisp-translate` also translates comments. `--skip-comments` leaves them out.
 - `crisp-translate` updates the data that content controls show

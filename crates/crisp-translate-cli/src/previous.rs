@@ -1,13 +1,14 @@
 //! The translation of an earlier version of the document.
 //!
 //! Paragraphs that have not changed since then keep their translation, also if
-//! someone has corrected it. Only the others go to the model.
+//! someone has corrected it. Only the others go to the model, those that have changed
+//! a little together with their previous version and its translation.
 //!
 //! Which paragraph is the translation of which follows from the ids that Word gives
 //! to paragraphs, from numbers that occur only once, and between these from the
 //! position. Where the two files differ too much for that, nothing is taken over.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::Hash;
 use std::ops::Range;
 use std::path::Path;
@@ -16,6 +17,7 @@ use anyhow::{Context, Result};
 use crisp_docx_core::{matching_parts, Package, Story};
 use crisp_docx_llm::is_untranslated;
 
+use crate::similar::Examples;
 use crate::{labels, numbers, pieces};
 
 /// Paragraphs of the same places in two lists.
@@ -26,7 +28,8 @@ type Texts = Vec<(String, Option<String>)>;
 
 pub struct Previous {
     parts: HashMap<String, Texts>,
-    anywhere: HashMap<String, String>,
+    /// Sorted, so that equal runs give equal results.
+    anywhere: BTreeMap<String, String>,
     /// Paragraphs in the source whose translation was not found.
     pub unmatched: usize,
 }
@@ -95,6 +98,20 @@ impl Previous {
             anywhere,
             unmatched,
         })
+    }
+
+    /// The previous texts with a translation, for paragraphs that have changed.
+    pub fn examples(&self) -> Examples<'_> {
+        let mut out = Examples::default();
+        let mut seen = HashSet::new();
+        for (text, to) in &self.anywhere {
+            for (piece, to) in pieces::pairs(text, to) {
+                if seen.insert(piece) {
+                    out.add(piece, to);
+                }
+            }
+        }
+        out
     }
 
     /// The previous translations of `texts`, the paragraphs of `part` now. Equal
@@ -351,6 +368,19 @@ mod tests {
             assert_eq!(kept(&[figure, "Two"], &[broken, "Zwei"], &[figure]), ["-"]);
             assert_eq!(kept(&[figure], &["Bild 0.1"], &[figure]), ["Bild 0.1"]);
         }
+    }
+
+    #[test]
+    fn changed_paragraphs_get_their_previous_version() {
+        let source = ["All rents rose in 2012.", "Water is free."];
+        let translation = ["Alle Mieten stiegen 2012.", "Wasser ist frei."];
+        let previous = Previous::read(&package(&source), &package(&translation)).unwrap();
+        let find = |text| previous.examples().find(text);
+        assert_eq!(
+            find("Some rents rose in 2012."),
+            Some((source[0], translation[0]))
+        );
+        assert_eq!(find("Some rents fell again."), None);
     }
 
     #[test]
