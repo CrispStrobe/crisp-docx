@@ -9,7 +9,9 @@
 
 use crisp_docx_llm::{Error, LlmTranslator, ProviderConfig, ProviderKind};
 use serde_json::json;
-use wiremock::matchers::{body_partial_json, header, header_exists, method, path};
+use wiremock::matchers::{
+    body_partial_json, body_string_contains, header, header_exists, method, path,
+};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[tokio::test]
@@ -578,5 +580,31 @@ async fn an_answer_that_asks_for_the_text_is_no_translation() {
             Some(text) => assert_eq!(result.unwrap(), text),
             None => assert!(result.unwrap_err().to_string().contains("Please provide")),
         }
+    }
+}
+
+#[tokio::test]
+async fn a_text_that_comes_back_unchanged_is_asked_for_in_another_way() {
+    let text = "Resources refer to the material conditions of a person.";
+    let german = "Ressourcen sind die materiellen Bedingungen einer Person.";
+    for (second, expected) in [(german, german), (text, text), ("", text)] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_string_contains("Preserve the word order"))
+            .respond_with(openai_answer(text, "stop"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(body_string_contains("natural, fluent"))
+            .respond_with(openai_answer(second, "stop"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let translator = LlmTranslator::new()
+            .add_provider(provider(ProviderKind::OpenAi, &server))
+            .unwrap();
+        let out = translator.translate_text(text, "English", "German").await;
+        assert_eq!(out.unwrap(), expected);
     }
 }

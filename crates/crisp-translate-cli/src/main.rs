@@ -29,8 +29,9 @@ use clap::{Parser, ValueEnum};
 use crisp_docx_align::{estimate_links, word_ranges};
 use crisp_docx_core::ns::PART_DOCUMENT;
 use crisp_docx_core::{is_right_to_left, Story, Translation, WordLinks};
-use crisp_docx_llm::{Language, LlmTranslator, ProviderConfig, ProviderKind};
+use crisp_docx_llm::{is_untranslated, Language, LlmTranslator, ProviderConfig, ProviderKind};
 
+mod pieces;
 mod progress;
 use progress::Progress;
 
@@ -251,11 +252,14 @@ async fn main() -> Result<ExitCode> {
     // Paragraphs without words, such as an image or a page break, stay as they
     // are. A model that gets an empty text answers with something of its own.
     let with_words: Vec<usize> = (0..paragraphs.len())
-        .filter(|&i| paragraphs[i].contains(char::is_alphanumeric))
+        .filter(|&i| !pieces::pieces(&paragraphs[i]).is_empty())
         .collect();
     // Send equal texts once. Word stores text boxes twice, for old versions.
     let mut seen = HashSet::new();
-    let mut texts: Vec<&str> = with_words.iter().map(|&i| paragraphs[i].trim()).collect();
+    let mut texts: Vec<&str> = with_words
+        .iter()
+        .flat_map(|&i| pieces::pieces(&paragraphs[i]))
+        .collect();
     texts.retain(|text| seen.insert(*text));
 
     let progress = Progress::open(&cli.output, &cli.source_lang, &cli.target_lang)?;
@@ -276,19 +280,25 @@ async fn main() -> Result<ExitCode> {
 
     let mut translations: Vec<Option<Translation>> = vec![None; paragraphs.len()];
     let mut succeeded = 0;
+    let mut untranslated = Vec::new();
     for &i in &with_words {
         let name = &names[i];
-        let text = paragraphs[i].trim();
-        let Some(text) = progress.get(text).map(str::to_string) else {
-            if let Some(e) = errors.get(text) {
-                eprintln!(
-                    "warning: paragraph {name}: not translated, keeping the source text: {e}"
-                );
+        let source = &paragraphs[i];
+        let text = match pieces::replace(source, |piece| progress.get(piece)) {
+            Ok(text) => text,
+            Err(piece) => {
+                if let Some(e) = errors.get(piece) {
+                    eprintln!(
+                        "warning: paragraph {name}: not translated, keeping the source text: {e}"
+                    );
+                }
+                continue;
             }
-            continue;
         };
         succeeded += 1;
-        let source = &paragraphs[i];
+        if is_untranslated(source, &text) {
+            untranslated.push(name.as_str());
+        }
 
         #[allow(unused_mut)]
         let mut links = estimate_links(source, &text);
@@ -316,6 +326,13 @@ async fn main() -> Result<ExitCode> {
         with_words.len()
     );
     let failed = with_words.len() - succeeded;
+    if !untranslated.is_empty() {
+        eprintln!(
+            "warning: the model returned {} paragraph(s) in the source language: {}",
+            untranslated.len(),
+            untranslated.join(", ")
+        );
+    }
 
     // ── Step 4: write back ────────────────────────────────────────────
     let mut rest = translations.as_slice();

@@ -35,6 +35,71 @@ pub struct WordLinks {
     pub links: Vec<(usize, usize)>,
 }
 
+impl WordLinks {
+    /// Divide the words that a span starts or ends in, such as the "1.2" of a
+    /// caption whose digits are one field each, and in the same way the word of
+    /// the translation that has the same letters and digits ("1,2").
+    fn divide(&mut self, borders: &[usize], src: &[char], tgt: &[char]) {
+        for s in (0..self.src_words.len()).rev() {
+            let word = self.src_words[s].clone();
+            let mut cuts: Vec<usize> = borders
+                .iter()
+                .filter(|&&b| word.start < b && b < word.end)
+                .map(|b| b - word.start)
+                .collect();
+            cuts.sort_unstable();
+            cuts.dedup();
+            let same = |t: &Range<usize>| {
+                t.len() == word.len()
+                    && tgt.get(t.clone()).is_some_and(|t| {
+                        let pairs = t.iter().zip(&src[word.clone()]);
+                        pairs
+                            .into_iter()
+                            .all(|(a, b)| a == b || !a.is_alphanumeric() && !b.is_alphanumeric())
+                    })
+            };
+            let linked = |t: usize| self.links.contains(&(s, t));
+            let t = (0..self.tgt_words.len())
+                .filter(|&t| !cuts.is_empty() && same(&self.tgt_words[t]))
+                .min_by_key(|&t| (!linked(t), t.abs_diff(s)));
+            let Some(t) = t else { continue };
+
+            let pieces = |start: usize| {
+                let from = std::iter::once(0).chain(cuts.iter().copied());
+                let to = cuts.iter().copied().chain([word.len()]);
+                from.zip(to)
+                    .map(|(a, b)| start + a..start + b)
+                    .collect::<Vec<_>>()
+            };
+            let more = cuts.len();
+            let mut links: Vec<(usize, usize)> = (0..=more).map(|k| (s + k, t + k)).collect();
+            for &(a, b) in self.links.iter().filter(|&&(a, b)| a != s && b != t) {
+                let after = |i: usize, divided: usize| i + if i > divided { more } else { 0 };
+                links.push((after(a, s), after(b, t)));
+            }
+            self.links = links;
+            let tgt_start = self.tgt_words[t].start;
+            self.src_words.splice(s..=s, pieces(word.start));
+            self.tgt_words.splice(t..=t, pieces(tgt_start));
+        }
+    }
+}
+
+/// Where spans start and end in the text of `items`, which begins at `at`.
+fn span_borders(items: &[Item], at: &mut usize, out: &mut Vec<usize>) {
+    for item in items {
+        match item {
+            Item::Text { text, .. } => *at += text.chars().count(),
+            Item::Anchor { .. } => {}
+            Item::Span { items, .. } => {
+                out.push(*at);
+                span_borders(items, at, out);
+                out.push(*at);
+            }
+        }
+    }
+}
+
 /// New text for one paragraph.
 #[derive(Debug, Clone)]
 pub struct Translation {
@@ -546,19 +611,23 @@ impl Paragraph {
         let cut = translation.text.chars().count() - translation.text.trim_start().chars().count();
         let (lead_len, new_len) = (lead.chars().count(), new.chars().count());
         let shift = |c: usize| c.saturating_sub(cut).min(new_len) + lead_len;
-        let words = &translation.words;
+        let src_chars: Vec<char> = self.text.chars().collect();
+        let chars: Vec<char> = target.chars().collect();
+        let mut words = translation.words.clone();
+        for w in &mut words.tgt_words {
+            *w = shift(w.start)..shift(w.end);
+        }
+        let mut borders = Vec::new();
+        span_borders(&self.items, &mut 0, &mut borders);
+        words.divide(&borders, &src_chars, &chars);
         let mut layout = Layout {
-            src_chars: self.text.chars().collect(),
-            chars: target.chars().collect(),
+            src_chars,
+            chars,
             src_words: words.src_words.clone(),
             src_share: vec![0; words.src_words.len()],
             src_owner: vec![0; words.src_words.len()],
             src_rpr: vec![Vec::new(); words.src_words.len()],
-            tgt_words: words
-                .tgt_words
-                .iter()
-                .map(|w| shift(w.start)..shift(w.end))
-                .collect(),
+            tgt_words: words.tgt_words.clone(),
             linked_from: vec![Vec::new(); words.tgt_words.len()],
             linked_to: vec![Vec::new(); words.src_words.len()],
             run_formatting: translation.run_formatting,
@@ -1299,6 +1368,29 @@ mod tests {
                 t(" davon")
             )
         );
+        // Two fields in one word, as in the number of a caption.
+        let caption = |dot: &str, name: &str| {
+            let (chapter, number) = (field("STYLEREF", "1"), field("SEQ", "2"));
+            format!("{}{chapter}{}{number}", t(name), t(dot))
+        };
+        for (number, dot) in [("1.2", "."), ("1,2", ",")] {
+            let mut story = story(&format!("<w:p>{}</w:p>", caption(".", "Table ")));
+            let words = WordLinks {
+                src_words: vec![0..5, 6..9],
+                tgt_words: vec![0..7, 8..11],
+                links: vec![(0, 0), (1, 1)],
+            };
+            let text = format!("Tabelle {number}");
+            story
+                .translate(&[Some(Translation {
+                    text,
+                    words,
+                    run_formatting: false,
+                })])
+                .unwrap();
+            let expected = format!("<w:p>{}</w:p>", caption(dot, "Tabelle "));
+            assert_eq!(body(&story), expected);
+        }
         // A link field does have a text to translate.
         let source = format!("{}{}", t("Go "), field(" HYPERLINK \"u\"", "home"));
         assert_eq!(

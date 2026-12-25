@@ -105,6 +105,15 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
 ### Fixed
 - **A rate limit or a busy server left paragraphs untranslated.** Such requests
   are now retried, for as long as `Retry-After` says or 1, 2, 4 … seconds.
+- **Tables of contents lost their tabs in the translation**, because models turn
+  them into spaces. The parts between tabs are translated one by one now, so an
+  entry also reads like its heading.
+- **Caption numbers were doubled**, "1.1.11" instead of "1.1", if chapter and number
+  are fields of their own. Numbers written with a comma now work, too.
+- Paragraphs that are only a web address are no longer sent to the model, which
+  answered that it cannot open it.
+- Running text that a model returns untranslated is asked for again with another
+  prompt; if it stays the same, a warning names the paragraph.
 - **Answers such as "Please provide the text you would like me to translate" went
   into the document** when a small model got a single word. An answer that is much
   too long for its source is asked for once more and then counts as failed.

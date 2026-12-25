@@ -39,4 +39,4 @@ pub use error::Error;
 pub use providers::{
     Language, ModelInfo, PromptStyle, Provider, ProviderConfig, ProviderKind, TranslateOptions,
 };
-pub use translator::LlmTranslator;
+pub use translator::{is_untranslated, LlmTranslator};

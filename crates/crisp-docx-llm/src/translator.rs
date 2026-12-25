@@ -3,10 +3,12 @@
 //! [`LlmTranslator`] holds an ordered list of providers and tries each in
 //! turn. The first successful response wins. On a fatal error from one
 //! provider, the next is tried. Rate limits and overload are retried by the
-//! provider first; cut-off, refused and empty answers count as errors. If they all fail, the last error is
-//! bubbled up via [`Error::AllProvidersFailed`].
+//! provider first; cut-off, refused and empty answers count as errors, as do
+//! those that are no translation. If they all fail, the last error is bubbled up via [`Error::AllProvidersFailed`].
 
-use crate::providers::{Language, Provider, ProviderConfig, TranslateOptions};
+use std::collections::HashMap;
+
+use crate::providers::{Language, PromptStyle, Provider, ProviderConfig, TranslateOptions};
 use crate::Error;
 
 /// Translation runner. Construct with [`LlmTranslator::new`] then add
@@ -81,9 +83,9 @@ impl LlmTranslator {
         }
         let mut opts = self.options.clone();
         opts.prompt_style = if use_alignment_hint {
-            crate::providers::PromptStyle::PreserveOrder
+            PromptStyle::PreserveOrder
         } else {
-            crate::providers::PromptStyle::Fluent
+            PromptStyle::Fluent
         };
         // Free-form strings (`"English"` / `"de"`) → typed Language
         // (carries both `.name` and `.code`) so each Provider impl
@@ -95,9 +97,22 @@ impl LlmTranslator {
             let is_last = i + 1 == self.providers.len();
             opts.retries = self.options.retries.min(if is_last { u32::MAX } else { 2 });
             let mut result = check(p.name(), text, p.translate(text, &src, &tgt, &opts).await);
-            if matches!(result, Err(Error::NotATranslation { .. })) {
-                // Models vary their answers.
-                result = check(p.name(), text, p.translate(text, &src, &tgt, &opts).await);
+            let again = match &result {
+                Ok(out) => src.code != tgt.code && is_untranslated(text, out),
+                Err(e) => matches!(e, Error::NotATranslation { .. }),
+            };
+            if again {
+                // With the other prompt, since the same one can have the same effect.
+                let mut other = opts.clone();
+                other.prompt_style = match opts.prompt_style {
+                    PromptStyle::PreserveOrder => PromptStyle::Fluent,
+                    PromptStyle::Fluent => PromptStyle::PreserveOrder,
+                };
+                let second = p.translate(text, &src, &tgt, &other).await;
+                let second = check(p.name(), text, second);
+                if second.is_ok() || result.is_err() {
+                    result = second;
+                }
             }
             match result {
                 Ok(out) => return Ok(out),
@@ -164,6 +179,33 @@ impl LlmTranslator {
     }
 }
 
+/// Whether a model returned running text, or nearly all of it, instead of
+/// translating it. References, addresses and names often stay the same rightly:
+/// in them, fewer than half of the words begin with a small letter.
+pub fn is_untranslated(text: &str, translation: &str) -> bool {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let running = words.iter().filter(|w| {
+        let first = w.chars().find(|c| c.is_alphanumeric());
+        first.is_some_and(|c| c.is_alphabetic() && !c.is_uppercase()) && !w.contains("://")
+    });
+    if text.trim().chars().count() < 40 || 2 * running.count() < words.len() {
+        return false;
+    }
+    let mut left: HashMap<&str, usize> = HashMap::new();
+    for w in &words {
+        *left.entry(w).or_default() += 1;
+    }
+    let (mut total, mut same) = (0, 0);
+    for w in translation.split_whitespace() {
+        total += 1;
+        if let Some(n) = left.get_mut(w).filter(|n| **n > 0) {
+            *n -= 1;
+            same += 1;
+        }
+    }
+    10 * same >= 9 * words.len().max(total)
+}
+
 /// Turns an answer that cannot be a translation of `text` into an error.
 fn check(
     provider: &'static str,
@@ -197,7 +239,7 @@ impl Default for LlmTranslator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::providers::{build_translation_prompt, PromptStyle};
+    use crate::providers::build_translation_prompt;
 
     #[test]
     fn prompt_uses_alignment_clause_when_requested() {
@@ -233,6 +275,25 @@ mod tests {
         assert!(err.to_string().contains("Please provide the text"));
         // As part of a text that has this length anyway it is fine.
         assert!(of("Please provide the text that we have to translate.", asked).is_ok());
+    }
+
+    #[test]
+    fn running_text_that_was_not_translated() {
+        let text = "Resources refer to the material conditions  of a person: her income.";
+        assert!(is_untranslated(text, &text.replace("  ", " ")));
+        assert!(is_untranslated(
+            "该方法比较所有句子，然后按顺序找到最佳匹配，因此它也适用于较弱的模型和没有对应句子的文本。",
+            "该方法比较所有句子，然后按顺序找到最佳匹配，因此它也适用于较弱的模型和没有对应句子的文本。"
+        ));
+        let german = "Ressourcen sind die materiellen Bedingungen einer Person: ihr Einkommen.";
+        assert!(!is_untranslated(text, german));
+        for same in [
+            "http://www.example.org/about-us/the-different-partners",
+            "Amaral, L. (2010) “Economia Portuguesa, as últimas décadas” Lisboa, Fundação dos Santos.",
+            "University of Example, Faculty of Economics, Lisbon",
+        ] {
+            assert!(!is_untranslated(same, same), "{same}");
+        }
     }
 
     #[test]
