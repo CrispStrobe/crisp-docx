@@ -352,6 +352,7 @@ async fn main() -> Result<ExitCode> {
         }
     }
     agree_on_labels(&texts, &mut progress)?;
+    restore_references(&texts, &mut progress)?;
     let known = |piece: &str| match numbers.get(piece) {
         Some(number) => Some(number.as_str()),
         None => progress.get(piece),
@@ -555,6 +556,23 @@ fn agree_on_labels(texts: &[&str], progress: &mut Progress) -> Result<()> {
             })
             .collect();
         for (text, new) in changed {
+            progress.add(text, new)?;
+        }
+    }
+    Ok(())
+}
+
+/// Give references to labels in `progress` the number that the label has.
+fn restore_references(texts: &[&str], progress: &mut Progress) -> Result<()> {
+    let mut labels = labels::References::default();
+    for &text in texts {
+        if let Some(translation) = progress.get(text) {
+            labels.add(text, translation);
+        }
+    }
+    for &text in texts {
+        let restored = progress.get(text).and_then(|t| labels.restore(text, t));
+        if let Some(new) = restored {
             progress.add(text, new)?;
         }
     }
