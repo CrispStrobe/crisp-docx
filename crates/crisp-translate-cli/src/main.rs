@@ -20,7 +20,7 @@
 //! over with `--preserve-formatting`; without it, a paragraph is formatted evenly.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
@@ -34,6 +34,7 @@ use crisp_docx_llm::{
     TranslateOptions,
 };
 
+mod gaps;
 mod labels;
 mod numbers;
 mod pieces;
@@ -209,6 +210,13 @@ async fn main() -> Result<ExitCode> {
         };
     }
 
+    if let Some((input, output)) = other_format(&cli.input, &cli.output) {
+        anyhow::bail!(
+            "the input is a .{input} file and stays one, but Word does not open it with the name \
+             .{output}. Please name the output {}",
+            cli.output.with_extension(&input).display()
+        );
+    }
     let glossary = match &cli.glossary {
         Some(path) => {
             let list = std::fs::read_to_string(path)
@@ -635,6 +643,17 @@ async fn main() -> Result<ExitCode> {
     }
     progress.finish();
     Ok(ExitCode::SUCCESS)
+}
+
+/// The extensions of two files if they stand for different formats of Word.
+fn other_format(input: &Path, output: &Path) -> Option<(String, String)> {
+    let format = |path: &Path| {
+        let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+        let is_word = matches!(&*extension, "docx" | "docm" | "dotx" | "dotm");
+        is_word.then_some(extension)
+    };
+    let formats = (format(input)?, format(output)?);
+    (formats.0 != formats.1).then_some(formats)
 }
 
 /// Load the alignment model and check that it can align words: some models,

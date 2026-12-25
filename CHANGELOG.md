@@ -121,6 +121,8 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
   for PR wheels.
 
 ### Fixed
+- `crisp-translate` wrote a `.docm` or template under the name `.docx` if told so, which
+  Word does not open. It now asks for the right name before it translates.
 - Documents whose main text is not `word/document.xml` but, for example,
   `word/document2.xml`, as some versions of Word write it, or in another folder could
   not be opened.

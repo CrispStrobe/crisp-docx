@@ -292,8 +292,9 @@ although the source has changed. An offline NMT model does not use the earlier v
 
 Bold and other formatting is made anew from the source. If paragraphs were added to the
 translation or removed from it, the ids that Word gives to paragraphs show which belong
-together, or else numbers in the text. Where that is not clear, a warning says for how
-many paragraphs no translation was found, and these are translated again.
+together, or else numbers, names, length and punctuation. Where that is not clear, a
+warning says for how many paragraphs no translation was found, and these are translated
+again.
 
 Exit codes: 0 done, 1 error and no output (also if nothing could
 be translated), 2 wrong arguments, 3 output written but some paragraphs are not

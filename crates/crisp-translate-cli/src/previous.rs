@@ -6,7 +6,8 @@
 //!
 //! Which paragraph is the translation of which follows from the ids that Word gives
 //! to paragraphs, from numbers that occur only once, and between these from the
-//! position. Where the two files differ too much for that, nothing is taken over.
+//! position. Where paragraphs were added or removed, only pairs that are certain by
+//! their length, names and punctuation count.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::Hash;
@@ -17,6 +18,7 @@ use anyhow::{Context, Result};
 use crisp_docx_core::{matching_parts, Package, Story};
 use crisp_docx_llm::is_untranslated;
 
+use crate::gaps::certain_pairs;
 use crate::similar::Examples;
 use crate::{labels, numbers, pieces};
 
@@ -188,9 +190,23 @@ fn pairs(
         &keys(translated, &translated_places),
         &mut out,
     );
+    let size = |texts: &[String]| {
+        texts
+            .iter()
+            .map(|t| t.trim().chars().count())
+            .sum::<usize>()
+    };
+    let ratio = size(translated).max(1) as f64 / size(texts).max(1) as f64;
     for (from, to) in sections {
-        if from.len() == to.len() {
+        let source: Vec<&str> = from.clone().map(|i| &*texts[places[i]]).collect();
+        let translation = to.clone().map(|j| &*translated[translated_places[j]]);
+        let certain = certain_pairs(&source, &translation.collect::<Vec<_>>(), ratio);
+        // As many texts can also mean that one was added and one removed.
+        if from.len() == to.len() && certain.iter().all(|(i, j)| i == j) {
             out.extend(from.zip(to));
+        } else {
+            let pairs = certain.into_iter();
+            out.extend(pairs.map(|(i, j)| (from.start + i, to.start + j)));
         }
     }
     let out = out.into_iter();
