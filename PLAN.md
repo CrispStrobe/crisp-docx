@@ -349,8 +349,8 @@ Next, in this order:
 
 1. **Text without `.`, `!` or `?`** (verse, lists in one paragraph): alignment compares
    sentences and has nothing to divide there.
-2. **Styles of converted notes.** `notes-kind` keeps the style of the source, so endnotes
-   can look like footnotes. Offer to use the styles of the other kind where they exist.
+2. **Styles that a document lacks.** Converted notes keep the footnote styles where the
+   document defines none for endnotes. Word adds its own then.
 
 Doable from this repo's working tree, no external systems required:
 

@@ -42,6 +42,7 @@ mod language;
 mod links;
 mod normalize_tags;
 mod note_injection;
+mod note_styles;
 mod notes_check;
 mod notes_kind;
 mod notes_merge;

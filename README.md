@@ -48,7 +48,7 @@ Sister project to:
 |---|---|---|
 | Strip rsid / paraId tracking attrs | `rsid_strip` | Cures Word's "found unreadable content" dialog after transplants. |
 | Normalize Apple `textutil` quirks | `normalize_tags` | `w:sz-cs` → `w:szCs`, etc. |
-| Notes-kind conversion | `notes_kind`, `notes_merge` | Switch footnotes ↔ endnotes (part, rels, content-types, body refs). With `--merge` also in documents that have both kinds; without it these stay as they are. |
+| Notes-kind conversion | `notes_kind`, `notes_merge` | Switch footnotes ↔ endnotes (part, rels, content-types, body refs). With `--merge` also in documents that have both kinds; without it these stay as they are. The notes get the styles for their new kind, such as "endnote text", if the document has them, as in Word. |
 | Quotation-mark unifier | `quote_style` | Normalize all quotes to one national style — German `„…“`, English `“…”`, French `« … »`, Swiss `«…»`, inward German guillemets `»…«` — across body, notes, headers and footers, preserving apostrophes. |
 | Footnote-reference injection | `note_injection` | Given inline `[N]` markers, split runs and append `<w:footnote>` entries. Note text is parsed as light inline markdown — `*italic*`, `**bold**`, `[label](url)` and bare URLs become real runs / hyperlinks. |
 | Body transplant | `transplant` | Clone a blueprint package, swap in source paragraphs, preserve sectPr / formatting / footnotes. |
@@ -457,7 +457,7 @@ CrispEmbed and CrispASR are sibling-repo path deps; clone them next to this repo
 
 ```bash
 cargo test --workspace --exclude crisp-docx-py
-# 433 tests passing (December 2026)
+# 435 tests passing (December 2026)
 ```
 
 CI runs them on Linux and Windows for every pull request, and on macOS as well after a

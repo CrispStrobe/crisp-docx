@@ -9,6 +9,7 @@ use quick_xml::reader::NsReader;
 use quick_xml::Writer;
 
 use crate::error::{Error, Result};
+use crate::note_styles::use_note_styles;
 use crate::notes_merge::settings_for;
 use crate::ns::{
     CONTENT_TYPES_NS, CT_ENDNOTES, CT_FOOTNOTES, PART_CONTENT_TYPES, PART_DOCUMENT,
@@ -51,6 +52,9 @@ pub enum NotesKind {
 /// does not block conversion. Customized destination separators are refused
 /// atomically. Packages with normal notes of both kinds are left unchanged;
 /// [`crate::merge_notes_kind`] converts those too.
+///
+/// The notes get the styles for their new kind, such as "endnote text", if the document
+/// has them. Formatting that is not from these styles stays.
 pub fn convert_notes_kind(pkg: &mut Package, target: NotesKind) -> Result<()> {
     let has_footnotes = pkg.get_part(PART_FOOTNOTES).is_some();
     let has_endnotes = pkg.get_part(PART_ENDNOTES).is_some();
@@ -156,6 +160,7 @@ fn convert(pkg: &mut Package, to_endnotes: bool, replace_placeholder: bool) -> R
     // Both owners stay in word/, so every relative resource target is
     // unchanged. Preserve this relationship part byte-for-byte.
     pkg.rename_part(&source_rels, target_rels);
+    use_note_styles(pkg, target);
     Ok(())
 }
 

@@ -11,6 +11,10 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
 ### Fixed
 - Python: `NotesKind` has the name that the README always gave it. `PyNotesKind` still works.
 
+### Changed
+- Converted notes get the styles for their new kind ("endnote text", "endnote reference" and
+  so on) if the document has them, as Word does it. So far they kept those of the old kind.
+
 ### Added
 - `crisp-translate --previous` keeps words that someone made bold, italic, underlined,
   struck through, highlighted or colored in the translation, as long as the formatting of the

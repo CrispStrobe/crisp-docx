@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use crate::error::{Error, Result};
+use crate::note_styles::use_note_styles;
 use crate::notes_kind::{convert_notes_kind, NotesKind};
 use crate::ns::{PART_DOCUMENT, PART_ENDNOTES, PART_FOOTNOTES};
 use crate::package::Package;
@@ -12,7 +13,7 @@ use crate::xml_tree::{unescape, Document, Elem, Node};
 const PART_SETTINGS: &str = "word/settings.xml";
 const EMPTY_RELS: &[u8] = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>"#;
 
-fn names(target: NotesKind) -> (&'static str, &'static str) {
+pub(crate) fn names(target: NotesKind) -> (&'static str, &'static str) {
     match target {
         NotesKind::Endnotes => ("footnote", "endnote"),
         NotesKind::Footnotes => ("endnote", "footnote"),
@@ -38,7 +39,8 @@ pub fn has_both_note_kinds(pkg: &Package) -> Result<bool> {
 
 /// Like [`convert_notes_kind`], and where the document has notes of both kinds, those
 /// of the other kind join those of `target`. They get new ids and keep their
-/// formatting, links and images; Word numbers them by their place in the text. The
+/// formatting, links and images, and the styles for notes of their new kind if the
+/// document has them; Word numbers them by their place in the text. The
 /// separators of both kinds stay. Nothing is changed if there is an error.
 pub fn merge_notes_kind(pkg: &mut Package, target: NotesKind) -> Result<()> {
     if !has_both_note_kinds(pkg)? {
@@ -127,6 +129,7 @@ pub fn merge_notes_kind(pkg: &mut Package, target: NotesKind) -> Result<()> {
     if has_links || had_rels {
         pkg.set_part(&rels[1], dest_rels.to_bytes());
     }
+    use_note_styles(pkg, target);
     Ok(())
 }
 
@@ -213,7 +216,7 @@ fn set_note_id(e: &mut Elem, id: i64) {
     }
 }
 
-fn walk(e: &mut Elem, f: &mut impl FnMut(&mut Elem)) {
+pub(crate) fn walk(e: &mut Elem, f: &mut impl FnMut(&mut Elem)) {
     f(e);
     for node in &mut e.children {
         if let Node::Elem(child) = node {
