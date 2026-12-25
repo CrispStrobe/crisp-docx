@@ -46,7 +46,7 @@ Once the `cargo install crisp-docx-cli` install path is live, remove the `--git`
 ## PyPI (Python wheel)
 
 Maturin builds platform wheels via the existing CI matrix
-(`build-wheel` job in `.github/workflows/ci.yml`). Two paths:
+(`test` job in `.github/workflows/ci.yml`). Two paths:
 
 ### A. Automated via GitHub Releases (preferred)
 

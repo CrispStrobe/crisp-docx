@@ -14,7 +14,7 @@ name: ci
 # What actually compiles: only crisp-docx-* crates. CrispEmbed's and
 # CrispASR's C++ (ggml) runtimes are NOT built unless a `--features
 # crispembed`, `--features align`, or `--features nmt` is passed,
-# which we don't do in any of the default jobs.
+# which only the feature steps of the `checks` job do.
 
 on:
   push:
@@ -42,30 +42,41 @@ env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-Dwarnings"
 
+# Few jobs on purpose: a job runs for minutes but can wait an hour for a machine,
+# and macOS machines are the scarcest. So one job per system does everything that
+# needs that system, no job waits for another one, and a step that fails does not
+# hide the results of the steps after it.
 jobs:
-  fmt:
+  checks:
+    name: fmt, clippy, features
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
         with:
           path: crisp-docx
+      # The feature checks at the end configure the C++ of both siblings, which
+      # needs the ggml submodule.
       - uses: actions/checkout@v5
         with:
           repository: CrispStrobe/CrispEmbed
           path: CrispEmbed
-          submodules: false
+          submodules: recursive
       - uses: actions/checkout@v5
         with:
           repository: CrispStrobe/CrispASR
           path: CrispASR
-          submodules: false
+          submodules: recursive
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt
+          components: rustfmt, clippy
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
       # NB: `cargo fmt --all` also descends into local path-dependencies,
       # i.e. the sibling CrispEmbed / CrispASR checkouts — and trips on
       # *their* formatting. Scope the check to this repo's own packages.
-      - working-directory: crisp-docx
+      - name: fmt
+        working-directory: crisp-docx
         run: >
           cargo fmt --check
           -p crisp-docx-core
@@ -74,39 +85,46 @@ jobs:
           -p crisp-docx-align
           -p crisp-docx-llm
           -p crisp-translate-cli
-
-  clippy:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          path: crisp-docx
-      - uses: actions/checkout@v5
-        with:
-          repository: CrispStrobe/CrispEmbed
-          path: CrispEmbed
-          submodules: false
-      - uses: actions/checkout@v5
-        with:
-          repository: CrispStrobe/CrispASR
-          path: CrispASR
-          submodules: false
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.11"
       - name: clippy core + cli (no align feature — CrispEmbed C++ runtime not compiled)
+        if: ${{ !cancelled() }}
         working-directory: crisp-docx
         run: cargo clippy --workspace --exclude crisp-docx-py --all-targets -- -D warnings
       - name: clippy py bindings
+        if: ${{ !cancelled() }}
         working-directory: crisp-docx
         env:
           PYO3_PYTHON: ${{ env.pythonLocation }}/bin/python
         run: cargo clippy -p crisp-docx-py -- -D warnings
+      # Every feature combination of `crisp-translate-cli` has to type-check; the
+      # default one is covered by the `test` job. This finds a missing `#[cfg]` arm
+      # or an import that is unused only with a feature on. `cargo check` is enough:
+      # nothing has to be linked, though the build scripts of the `-sys` crates
+      # still run cmake to configure.
+      #
+      # No -Dwarnings here: the sibling crates are path dependencies, so cargo does
+      # not cap their lints, and their own #[deprecated] items would be errors that
+      # this repo cannot fix. Our code is linted by the clippy steps.
+      - name: feature nmt
+        if: ${{ !cancelled() }}
+        working-directory: crisp-docx
+        env:
+          RUSTFLAGS: ""
+        run: cargo check -p crisp-translate-cli --features nmt
+      - name: feature align
+        if: ${{ !cancelled() }}
+        working-directory: crisp-docx
+        env:
+          RUSTFLAGS: ""
+        run: cargo check -p crisp-translate-cli --features align
+      - name: feature full
+        if: ${{ !cancelled() }}
+        working-directory: crisp-docx
+        env:
+          RUSTFLAGS: ""
+        run: cargo check -p crisp-translate-cli --features full
 
   test:
+    name: test + wheel (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -130,91 +148,38 @@ jobs:
       - name: Rust core + CLI tests
         working-directory: crisp-docx
         run: cargo test --workspace --exclude crisp-docx-py
-
-  # Verifies every feature combination of `crisp-translate-cli` at least
-  # type-checks. The default build is covered by the `test` job above;
-  # this job catches regressions in feature gating (a missing `#[cfg]`
-  # arm, an unused import that surfaces only with a feature on, etc).
-  #
-  # We use `cargo check` instead of full builds because we don't need
-  # to actually link CrispEmbed / CrispASR's C++ — the type-check
-  # passes through their Rust crate-graph and that's the layer where
-  # cfg-related breakage lives. On Linux the build script for the
-  # `-sys` crates still runs cmake to configure, which is the slow
-  # part; this job is therefore on the order of "minutes, not tens"
-  # rather than instant.
-  feature-matrix:
-    runs-on: ubuntu-latest
-    needs: [fmt]
-    # Unlike the rest of CI, this job actually turns on the C++-backed
-    # features, so it needs the ggml submodule under CrispEmbed/CrispASR
-    # AND it cannot run under -Dwarnings: those sibling crates are path
-    # dependencies (not registry crates), so cargo does not auto-apply
-    # --cap-lints=warn to them, and upstream's own #[deprecated] items
-    # (e.g. `CrispASR` self-deprecation inside the crispasr lib) turn
-    # into hard errors that we have no way to fix from this repo. Lint
-    # cleanliness for our code is already enforced by the clippy job.
-    env:
-      RUSTFLAGS: ""
-    strategy:
-      fail-fast: false
-      matrix:
-        features: ["nmt", "align", "full"]
-    steps:
-      - uses: actions/checkout@v5
+      # The binding is not abi3, so each Python version is a separate wheel, but the
+      # Rust code is the same: on pull requests one Python per system is enough to
+      # find build breaks, everything else builds all three.
+      - id: py310
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        uses: actions/setup-python@v6
         with:
-          path: crisp-docx
-      - uses: actions/checkout@v5
+          python-version: "3.10"
+      - id: py311
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        uses: actions/setup-python@v6
         with:
-          repository: CrispStrobe/CrispEmbed
-          path: CrispEmbed
-          submodules: recursive
-      - uses: actions/checkout@v5
+          python-version: "3.11"
+      - id: py312
+        if: ${{ !cancelled() }}
+        uses: actions/setup-python@v6
         with:
-          repository: CrispStrobe/CrispASR
-          path: CrispASR
-          submodules: recursive
-      - uses: dtolnay/rust-toolchain@stable
-      - name: cargo check -p crisp-translate-cli --features ${{ matrix.features }}
-        working-directory: crisp-docx
-        run: cargo check -p crisp-translate-cli --features ${{ matrix.features }}
-
-  # The binding is not abi3, so each Python version is a separate wheel,
-  # but the Rust code is identical across them: on pull requests one
-  # Python per OS is enough to catch build breaks; pushes to main build
-  # the full 3 x 3 matrix. The OS axis is kept everywhere.
-  build-wheel:
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-        python-version: ${{ github.event_name == 'pull_request' && fromJSON('["3.12"]') || fromJSON('["3.10", "3.11", "3.12"]') }}
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          path: crisp-docx
-      - uses: actions/checkout@v5
-        with:
-          repository: CrispStrobe/CrispEmbed
-          path: CrispEmbed
-          submodules: false
-      - uses: actions/checkout@v5
-        with:
-          repository: CrispStrobe/CrispASR
-          path: CrispASR
-          submodules: false
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-python@v6
-        with:
-          python-version: ${{ matrix.python-version }}
-      - name: Install maturin
-        run: pip install maturin
-      - name: Build wheel
+          python-version: "3.12"
+      - name: Build, install and import the wheels
+        if: ${{ !cancelled() }}
         working-directory: crisp-docx/crates/crisp-docx-py
-        run: maturin build --release --out dist
-      - name: Install + smoke test
-        working-directory: crisp-docx/crates/crisp-docx-py
+        shell: bash
+        env:
+          PY310: ${{ steps.py310.outputs.python-path }}
+          PY311: ${{ steps.py311.outputs.python-path }}
+          PY312: ${{ steps.py312.outputs.python-path }}
         run: |
-          pip install --find-links dist crisp_docx
-          python -c "import crisp_docx; print(crisp_docx.__version__)"
+          set -euo pipefail
+          "$PY312" -m pip install maturin
+          for py in "$PY310" "$PY311" "$PY312"; do
+            if [ -z "$py" ]; then continue; fi
+            "$PY312" -m maturin build --release --out dist --interpreter "$py"
+            "$py" -m pip install --no-index --find-links dist crisp_docx
+            (cd "$RUNNER_TEMP" && "$py" -c "import sys, crisp_docx; print(sys.version, crisp_docx.__version__)")
+          done
