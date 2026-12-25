@@ -121,6 +121,11 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
   for PR wheels.
 
 ### Fixed
+- `convert_notes_kind` keeps styles, relationships, customized separators and Strict
+  OOXML, and converts documents of Word that have an empty part of the other kind.
+- `replace_paragraph_texts` and `replace_paragraph_runs` leave unchanged paragraphs as
+  they are, byte for byte. A paragraph with links, images, fields or a note in the
+  middle is refused instead of losing them; `Story` can change those.
 - `crisp-translate` wrote a `.docm` or template under the name `.docx` if told so, which
   Word does not open. It now asks for the right name before it translates.
 - Documents whose main text is not `word/document.xml` but, for example,
