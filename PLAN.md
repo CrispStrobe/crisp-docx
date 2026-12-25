@@ -241,7 +241,7 @@ Out of original scope but landed naturally:
 
 ### 🟡 Phase H — Distribution
 
-- [x] CI matrix (fmt / clippy / test / wheels) on linux × macos × windows × py 3.10/3.11/3.12, in four jobs.
+- [x] CI matrix (fmt / clippy / test / wheels) on linux × macos × windows × py 3.10/3.11/3.12, in four jobs. Pull requests run three of them, macOS only on main and by hand.
 - [x] PUBLISH.md checklist with the exact two-command crates.io publish flow.
 - [x] Cargo.toml metadata audit — every crate has description / keywords / categories; sibling-dep crates explicitly `publish = false`.
 - [ ] **Actually run `cargo publish -p crisp-docx-core` then `crisp-docx-cli`.** Needs the user's crates.io token (skipped from the agent session).

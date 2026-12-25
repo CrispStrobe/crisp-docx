@@ -46,6 +46,11 @@ env:
 # and macOS machines are the scarcest. So one job per system does everything that
 # needs that system, no job waits for another one, and a step that fails does not
 # hide the results of the steps after it.
+#
+# Pull requests run on Linux and Windows. macOS runs on main and by hand: GitHub gave
+# up on a macOS job after more than two hours without finding a machine for it, and
+# none of our own code is specific to macOS. A macOS failure on main has to be fixed
+# before a release.
 jobs:
   checks:
     name: fmt, clippy, features
@@ -129,7 +134,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
     steps:
       - uses: actions/checkout@v5
         with:
