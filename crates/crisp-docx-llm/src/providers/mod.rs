@@ -8,7 +8,7 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::Error;
+use crate::{Error, Glossary};
 
 mod anthropic;
 mod http;
@@ -397,19 +397,26 @@ pub trait Provider: Send + Sync {
     /// List the models this provider exposes. Used by the CLI's `--list`
     /// helper. Not part of the hot translation path.
     async fn list_models(&self) -> Result<Vec<ModelInfo>, Error>;
+
+    /// Whether the model reads instructions, such as the terms of a glossary.
+    /// Translation models without a prompt do not.
+    fn reads_instructions(&self) -> bool {
+        true
+    }
 }
 
 /// Build the canonical "translate from X to Y" prompt that all HTTP-
 /// based LLM providers send. Pulled out so every OpenAI-compatible /
 /// Anthropic / Ollama impl phrases the task identically — and so
-/// callers can override it via [`TranslateOptions::prompt_style`].
+/// callers can override it via [`TranslateOptions::prompt_style`]. The terms of
+/// [`TranslateOptions::glossary`] that are in the text are part of it.
 pub fn build_translation_prompt(
     text: &str,
     src: &Language,
     tgt: &Language,
-    style: PromptStyle,
+    opts: &TranslateOptions,
 ) -> String {
-    let clause = match style {
+    let clause = match opts.prompt_style {
         PromptStyle::PreserveOrder => {
             "Preserve the word order as much as possible for alignment purposes."
         }
@@ -417,12 +424,27 @@ pub fn build_translation_prompt(
     };
     let src_name = &src.name;
     let tgt_name = &tgt.name;
+    // A list of its own, and a word about the rest: with the terms among the
+    // instructions, a 4B model used them for similar words, too, and left words out.
+    let mut terms = String::new();
+    for term in opts.glossary.terms_in(text) {
+        if terms.is_empty() {
+            terms.push_str(
+                "Translate these terms as given here, with the endings that the grammar \
+                 needs, and everything else as usual:\n",
+            );
+        }
+        terms.push_str(&format!("{} = {}\n", term.source, term.target));
+    }
+    if !terms.is_empty() {
+        terms.push('\n');
+    }
     // Without the marks, small models take a single word for a part of the request
     // and ask for the text.
     format!(
         "Translate the text between <text> and </text> from {src_name} to {tgt_name}. {clause} \
          It may be a single word, a heading or part of a sentence. Return ONLY the translation, \
-         without the tags and without comments.\n\n<text>{text}</text>"
+         without the tags and without comments.\n\n{terms}<text>{text}</text>"
     )
 }
 
@@ -444,8 +466,8 @@ pub enum PromptStyle {
 /// LLMTranslator: `temperature=0.3`, `max_tokens=4000`, 60 s timeout.
 #[derive(Debug, Clone)]
 pub struct TranslateOptions {
-    /// Sampling temperature (0.0..1.0). Ignored by NMT backends, by Ollama and
-    /// by Anthropic, whose current models reject it.
+    /// Sampling temperature (0.0..1.0). Ignored by NMT backends and by
+    /// Anthropic, whose current models reject it.
     pub temperature: f32,
     /// Maximum tokens the model may emit. A translation that reaches it is an
     /// error. Ignored by Ollama; at least 16 000 for Anthropic.
@@ -456,12 +478,16 @@ pub struct TranslateOptions {
     pub retries: u32,
     /// Prompt style for LLM-backed providers. NMT backends ignore this.
     pub prompt_style: PromptStyle,
+    /// Terms with a fixed translation. NMT backends use them only for a text that
+    /// is a term as a whole.
+    pub glossary: Glossary,
 }
 
 impl Default for TranslateOptions {
     fn default() -> Self {
         Self {
             prompt_style: PromptStyle::default(),
+            glossary: Glossary::default(),
             temperature: 0.3,
             max_tokens: 4000,
             retries: 6,

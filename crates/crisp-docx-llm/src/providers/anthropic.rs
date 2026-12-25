@@ -80,7 +80,7 @@ impl Provider for AnthropicProvider {
         tgt: &Language,
         opts: &TranslateOptions,
     ) -> Result<String, Error> {
-        let prompt = build_translation_prompt(text, src, tgt, opts.prompt_style);
+        let prompt = build_translation_prompt(text, src, tgt, opts);
         let url = format!("{}/messages", self.base_url);
         let body = MessagesRequest {
             model: &self.model,

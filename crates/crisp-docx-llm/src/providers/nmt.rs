@@ -154,6 +154,10 @@ impl Provider for NmtProvider {
             ),
         }])
     }
+
+    fn reads_instructions(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]

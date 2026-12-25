@@ -29,7 +29,10 @@ use clap::{Parser, ValueEnum};
 use crisp_docx_align::{estimate_links, word_ranges};
 use crisp_docx_core::ns::PART_DOCUMENT;
 use crisp_docx_core::{is_right_to_left, Story, Translation, WordLinks};
-use crisp_docx_llm::{is_untranslated, Language, LlmTranslator, ProviderConfig, ProviderKind};
+use crisp_docx_llm::{
+    is_untranslated, Glossary, Language, LlmTranslator, ProviderConfig, ProviderKind,
+    TranslateOptions,
+};
 
 mod labels;
 mod numbers;
@@ -78,6 +81,11 @@ struct Cli {
     /// references, which should stay as they are.
     #[arg(long)]
     skip_notes: bool,
+
+    /// Terms with a fixed translation: a text file with one per line, the term,
+    /// a tab or `=`, and its translation. A term alone stays as it is.
+    #[arg(long, value_name = "FILE")]
+    glossary: Option<PathBuf>,
 
     /// LLM provider. Multiple `--provider` flags chain as fallbacks
     /// (first one tried first). When omitted, all providers whose API key
@@ -185,6 +193,17 @@ async fn main() -> Result<ExitCode> {
         };
     }
 
+    let glossary = match &cli.glossary {
+        Some(path) => {
+            let list = std::fs::read_to_string(path)
+                .with_context(|| format!("reading {}", path.display()))?;
+            Glossary::parse(&list)
+                .map_err(anyhow::Error::msg)
+                .with_context(|| format!("glossary {}", path.display()))?
+        }
+        None => Glossary::default(),
+    };
+
     // ── Step 1: open the package and extract paragraphs ───────────────
     let mut pkg = crisp_docx_core::open(&cli.input)
         .with_context(|| format!("opening {}", cli.input.display()))?;
@@ -234,7 +253,10 @@ async fn main() -> Result<ExitCode> {
         );
     }
 
-    let mut translator = LlmTranslator::new();
+    let mut translator = LlmTranslator::new().with_options(TranslateOptions {
+        glossary: glossary.clone(),
+        ..Default::default()
+    });
     for (i, p) in chosen.iter().enumerate() {
         let cfg = build_provider_config(*p, if i == 0 { cli.model.clone() } else { None })?;
         translator = translator
@@ -242,6 +264,12 @@ async fn main() -> Result<ExitCode> {
             .context("instantiating provider")?;
     }
     info!("translator chain: {:?}", translator.provider_names());
+    if !glossary.terms().is_empty() && translator.provider_names().contains(&"nmt") {
+        eprintln!(
+            "warning: the offline translation model uses the glossary only for texts that are \
+             a term and nothing else"
+        );
+    }
 
     // Before the translations, which take time and may cost money.
     #[cfg(feature = "align")]
@@ -283,7 +311,12 @@ async fn main() -> Result<ExitCode> {
         });
     }
 
-    let mut progress = Progress::open(&cli.output, &cli.source_lang, &cli.target_lang)?;
+    let mut progress = Progress::open(
+        &cli.output,
+        &cli.source_lang,
+        &cli.target_lang,
+        glossary.clone(),
+    )?;
     if progress.len() > 0 {
         info!(
             "continuing with {} translation(s) from {}",
@@ -326,6 +359,7 @@ async fn main() -> Result<ExitCode> {
     let mut translations: Vec<Option<Translation>> = vec![None; paragraphs.len()];
     let mut succeeded = 0;
     let mut untranslated = Vec::new();
+    let mut without_term: Vec<(&str, Vec<&str>)> = Vec::new();
     for &i in &with_words {
         let name = &names[i];
         let source = &paragraphs[i];
@@ -343,6 +377,13 @@ async fn main() -> Result<ExitCode> {
         succeeded += 1;
         if is_untranslated(source, &text) {
             untranslated.push(name.as_str());
+        }
+        for term in glossary.unused(source, &text) {
+            let term = term.source.as_str();
+            match without_term.iter_mut().find(|(t, _)| *t == term) {
+                Some((_, names)) => names.push(name),
+                None => without_term.push((term, vec![name])),
+            }
         }
 
         #[allow(unused_mut)]
@@ -376,6 +417,12 @@ async fn main() -> Result<ExitCode> {
             "warning: the model returned {} paragraph(s) in the source language: {}",
             untranslated.len(),
             untranslated.join(", ")
+        );
+    }
+    for (term, names) in without_term {
+        eprintln!(
+            "warning: {term:?} is not translated as in the glossary in paragraph(s) {}",
+            names.join(", ")
         );
     }
 

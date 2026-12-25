@@ -81,6 +81,9 @@ impl LlmTranslator {
         if self.providers.is_empty() {
             return Err(Error::NoProviders);
         }
+        if let Some(translation) = self.options.glossary.translate(text) {
+            return Ok(translation);
+        }
         let mut opts = self.options.clone();
         opts.prompt_style = if use_alignment_hint {
             PromptStyle::PreserveOrder
@@ -97,8 +100,16 @@ impl LlmTranslator {
             let is_last = i + 1 == self.providers.len();
             opts.retries = self.options.retries.min(if is_last { u32::MAX } else { 2 });
             let mut result = check(p.name(), text, p.translate(text, &src, &tgt, &opts).await);
+            let unused = |out: &str| {
+                if p.reads_instructions() {
+                    opts.glossary.unused(text, out).len()
+                } else {
+                    0
+                }
+            };
+            let untranslated = |out: &str| src.code != tgt.code && is_untranslated(text, out);
             let again = match &result {
-                Ok(out) => src.code != tgt.code && is_untranslated(text, out),
+                Ok(out) => untranslated(out) || unused(out) > 0,
                 Err(e) => matches!(e, Error::NotATranslation { .. }),
             };
             if again {
@@ -110,7 +121,15 @@ impl LlmTranslator {
                 };
                 let second = p.translate(text, &src, &tgt, &other).await;
                 let second = check(p.name(), text, second);
-                if second.is_ok() || result.is_err() {
+                let is_better = match (&result, &second) {
+                    (Ok(first), Ok(second)) => {
+                        let faults = |out: &str| (untranslated(out), unused(out));
+                        faults(second) < faults(first)
+                    }
+                    (Err(_), _) => true,
+                    (Ok(_), Err(_)) => false,
+                };
+                if is_better {
                     result = second;
                 }
             }
@@ -252,7 +271,13 @@ mod tests {
     fn prompt_uses_alignment_clause_when_requested() {
         let en = Language::parse("English");
         let de = Language::parse("German");
-        let p = build_translation_prompt("Hello.", &en, &de, PromptStyle::PreserveOrder);
+        let mut opts = TranslateOptions::default();
+        let p = build_translation_prompt("Hello.", &en, &de, &opts);
+        assert!(p.ends_with("comments.\n\n<text>Hello.</text>"));
+        opts.glossary = crate::Glossary::parse("dog=Hund\ncat=Katze\nbird=Vogel").unwrap();
+        let with_terms = build_translation_prompt("The cat and the dog.", &en, &de, &opts);
+        assert!(with_terms
+            .ends_with("as usual:\ndog = Hund\ncat = Katze\n\n<text>The cat and the dog.</text>"));
         assert!(p.contains("Hello."));
         assert!(p.contains("from English to German"));
         assert!(p.contains("Preserve the word order"));
@@ -263,7 +288,11 @@ mod tests {
     fn prompt_uses_fluency_clause_otherwise() {
         let en = Language::parse("English");
         let de = Language::parse("German");
-        let p = build_translation_prompt("Hello.", &en, &de, PromptStyle::Fluent);
+        let opts = TranslateOptions {
+            prompt_style: PromptStyle::Fluent,
+            ..Default::default()
+        };
+        let p = build_translation_prompt("Hello.", &en, &de, &opts);
         assert!(p.contains("natural, fluent"));
         assert!(!p.contains("Preserve the word order"));
     }

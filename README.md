@@ -247,6 +247,22 @@ Translations into Arabic, Hebrew, Persian, Urdu and other languages written from
 left also turn the paragraphs, the order of table columns and the pages; translations out
 of them turn it back. Names and addresses in Latin letters keep their direction.
 
+`--glossary terms.tsv` fixes the translation of terms, which a model otherwise calls one
+thing in one paragraph and another in the next. The file has one term per line, a tab
+or `=`, and its translation; a term alone stays as it is, and lines with `#` are comments:
+
+```
+capability approach	Befähigungsansatz
+housing	Wohnen
+Re-InVEST
+```
+
+A term counts where it stands as a whole word, so list the plural too if it matters.
+The model gets the terms of each paragraph and may change their endings. If it does not
+use one, it is asked once more, and a warning names the paragraphs where it still does
+not. A text that is nothing but a term is translated without the model, also with an
+offline NMT model, which cannot use the glossary for more.
+
 `--skip-notes` leaves footnotes and endnotes in the source language, for example if they
 are mostly references.
 
