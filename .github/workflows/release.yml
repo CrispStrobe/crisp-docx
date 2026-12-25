@@ -31,7 +31,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # NOT -Dwarnings — see ci.yml feature-matrix comment.
+  # NOT -Dwarnings — see the feature steps in ci.yml.
 
 jobs:
   init-release:

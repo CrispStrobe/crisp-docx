@@ -281,6 +281,10 @@ struct NotesKindArgs {
     /// Convert to footnotes or endnotes.
     #[arg(long, value_enum)]
     to: NotesKindCli,
+    /// If the document has footnotes and endnotes, convert too. Without this, it is
+    /// left as it is.
+    #[arg(long)]
+    merge: bool,
 }
 
 #[derive(clap::Args)]
@@ -762,6 +766,12 @@ fn cmd_sanitize(args: SanitizeArgs, ctx: &mut Ctx) -> Result<Value, CliError> {
             .as_str()
             .unwrap_or("not written (--dry-run)")
     ));
+    for kept in result["metadata"]["kept"].as_array().into_iter().flatten() {
+        ctx.warn(format!(
+            "not removed: {}",
+            kept.as_str().unwrap_or_default()
+        ));
+    }
     Ok(result)
 }
 
@@ -876,13 +886,23 @@ fn cmd_clean(args: CleanArgs, ctx: &mut Ctx) -> Result<Value, CliError> {
 fn cmd_notes_kind(args: NotesKindArgs, ctx: &mut Ctx) -> Result<Value, CliError> {
     let mut pkg = ctx.open(&args.input)?;
     let out = ctx.output_path(&[&args.input], args.output.as_deref())?;
-    let result = ops::notes_kind(&mut pkg, args.to.into())?;
+    let result = ops::notes_kind(&mut pkg, args.to.into(), args.merge)?;
     ctx.save(&pkg, &out)?;
-    ctx.say(format!(
-        "converted notes to {:?} -> {}",
-        args.to,
-        out.display()
-    ));
+    ctx.say(if result["left_both_kinds"] == true {
+        format!(
+            "nothing converted: the document has footnotes and endnotes; --merge makes all of \
+             them {} -> {}",
+            ops::notes_kind_name(args.to.into()),
+            out.display()
+        )
+    } else {
+        format!(
+            "converted {} note reference(s) to {} -> {}",
+            result["references_converted"],
+            ops::notes_kind_name(args.to.into()),
+            out.display()
+        )
+    });
     Ok(with_io(result, &args.input, Some(&out)))
 }
 

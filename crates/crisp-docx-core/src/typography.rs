@@ -31,8 +31,9 @@
 //! keeping every run's formatting.
 
 use crate::error::Result;
-use crate::ns::{PART_DOCUMENT, PART_ENDNOTES, PART_FOOTNOTES, W};
+use crate::ns::W;
 use crate::package::Package;
+use crate::story::Story;
 use crate::xml_tree::{escape, unescape, Document, Elem, Node};
 
 const NBSP: char = '\u{00A0}';
@@ -136,14 +137,14 @@ pub fn typeset_text(text: &str, opts: &TypographyOptions) -> (String, Typography
     (out, report)
 }
 
-/// Apply the rules to `word/document.xml`, `word/footnotes.xml` and
-/// `word/endnotes.xml`. Parts without changes are left byte-identical.
+/// Apply the rules to the main text, notes, headers and footers. Parts without changes are left byte-identical.
 pub fn typography_in_package(
     pkg: &mut Package,
     opts: &TypographyOptions,
 ) -> Result<TypographyReport> {
     let mut report = TypographyReport::default();
-    for part in [PART_DOCUMENT, PART_FOOTNOTES, PART_ENDNOTES] {
+    for part in Story::text_parts(pkg)? {
+        let part = part.as_str();
         let Some(bytes) = pkg.get_part(part) else {
             continue;
         };
@@ -850,6 +851,7 @@ fn rule_percent_space(cx: &mut Ctx) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ns::{PART_DOCUMENT, PART_FOOTNOTES};
 
     fn de(s: &str) -> String {
         typeset_text(s, &TypographyOptions::default()).0

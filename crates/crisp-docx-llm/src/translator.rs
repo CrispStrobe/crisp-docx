@@ -78,13 +78,25 @@ impl LlmTranslator {
         tgt_lang: &str,
         use_alignment_hint: bool,
     ) -> Result<String, Error> {
+        let options = self.options.clone();
+        self.translate(text, src_lang, tgt_lang, use_alignment_hint, options)
+            .await
+    }
+
+    async fn translate(
+        &self,
+        text: &str,
+        src_lang: &str,
+        tgt_lang: &str,
+        use_alignment_hint: bool,
+        mut opts: TranslateOptions,
+    ) -> Result<String, Error> {
         if self.providers.is_empty() {
             return Err(Error::NoProviders);
         }
         if let Some(translation) = self.options.glossary.translate(text) {
             return Ok(translation);
         }
-        let mut opts = self.options.clone();
         opts.prompt_style = if use_alignment_hint {
             PromptStyle::PreserveOrder
         } else {
@@ -144,6 +156,23 @@ impl LlmTranslator {
         Err(Error::AllProvidersFailed {
             last: Box::new(last_err.unwrap_or(Error::NoProviders)),
         })
+    }
+
+    /// Translate a text that is a changed version of an earlier one, and keep the
+    /// words of its translation where the text is the same. See
+    /// [`TranslateOptions::earlier`].
+    pub async fn translate_changed_text(
+        &self,
+        text: &str,
+        earlier: (&str, &str),
+        src_lang: &str,
+        tgt_lang: &str,
+        use_alignment_hint: bool,
+    ) -> Result<String, Error> {
+        let mut options = self.options.clone();
+        options.earlier = Some((earlier.0.to_string(), earlier.1.to_string()));
+        self.translate(text, src_lang, tgt_lang, use_alignment_hint, options)
+            .await
     }
 
     /// Translate many strings concurrently. Falls back per-string, not
@@ -233,11 +262,13 @@ fn check(
 ) -> Result<String, Error> {
     let mut out = result?;
     // Some models repeat the marks of the prompt.
-    let bare = out.trim();
-    let bare = bare.strip_prefix("<text>").unwrap_or(bare);
-    let bare = bare.strip_suffix("</text>").unwrap_or(bare);
-    if bare.len() < out.trim().len() && !text.contains("<text>") && !text.contains("</text>") {
-        out = bare.to_string();
+    for (start, end) in [("<text>", "</text>"), ("<checked>", "</checked>")] {
+        let bare = out.trim();
+        let bare = bare.strip_prefix(start).unwrap_or(bare);
+        let bare = bare.strip_suffix(end).unwrap_or(bare);
+        if bare.len() < out.trim().len() && !text.contains(start) && !text.contains(end) {
+            out = bare.to_string();
+        }
     }
     if text.trim().is_empty() {
         return Ok(out);
@@ -282,6 +313,14 @@ mod tests {
         assert!(p.contains("from English to German"));
         assert!(p.contains("Preserve the word order"));
         assert!(!p.contains("natural, fluent"));
+        opts.earlier = Some(("The dog.".into(), "Der Köter.".into()));
+        let changed = build_translation_prompt("The old dog.", &en, &de, &opts);
+        assert!(changed.ends_with(
+            "dog = Hund\n\nAn earlier version of the text, <old>, has a translation that was \
+             checked by a person, <checked>. Repeat <checked> word for word wherever the text is \
+             the same as in <old>, and change only what is different.\n\n<old>The dog.</old>\n\
+             <checked>Der Köter.</checked>\n\n<text>The old dog.</text>"
+        ));
     }
 
     #[test]

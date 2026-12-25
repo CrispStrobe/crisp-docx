@@ -46,6 +46,20 @@ pub fn replace<'a, 'p>(
     Ok(out)
 }
 
+/// The pieces of a paragraph with their part of its `translation`, unless this has
+/// another number of tabs.
+pub fn pairs<'a>(paragraph: &'a str, translation: &'a str) -> Vec<(&'a str, &'a str)> {
+    let parts = paragraph.split('\t').map(str::trim);
+    let translated: Vec<&str> = translation.split('\t').map(str::trim).collect();
+    if parts.clone().count() != translated.len() {
+        return Vec::new();
+    }
+    let pairs = parts.zip(translated);
+    pairs
+        .filter(|(piece, to)| needs_translation(paragraph, piece) && !to.is_empty())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -58,6 +72,8 @@ mod tests {
         assert_eq!(replace(line, known), Ok("1.1\tWohnen\t12".into()));
         assert_eq!(replace("\tHousing \t", known), Ok("\tWohnen \t".into()));
         assert_eq!(replace("Table 1\tHousing", known), Err("Table 1"));
+        assert_eq!(pairs(line, "1.1\tWohnen\t12"), [("Housing", "Wohnen")]);
+        assert_eq!(pairs(line, "1.1 Wohnen\t12"), []);
     }
 
     #[test]

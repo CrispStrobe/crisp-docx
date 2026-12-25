@@ -5,10 +5,10 @@
 use std::collections::BTreeMap;
 
 use crisp_docx_core::{
-    check_notes, check_package, convert_notes_kind, inject_footnotes, normalize_quotes_in_package,
-    normalize_tags, sanitize as core_sanitize, strip_paragraph_bold, strip_rsids,
-    typography_in_package, NoteId, NotesKind, Package, QuoteOptions, QuoteStyle, RevisionMode,
-    SanitizeOptions, TypographyOptions,
+    check_notes, check_package, convert_notes_kind, has_both_note_kinds, inject_footnotes,
+    merge_notes_kind, normalize_quotes_in_package, normalize_tags, sanitize as core_sanitize,
+    strip_paragraph_bold, strip_rsids, typography_in_package, NoteId, NotesKind, Package,
+    QuoteOptions, QuoteStyle, RevisionMode, SanitizeOptions, TypographyOptions,
 };
 use serde_json::{json, Value};
 
@@ -44,17 +44,27 @@ pub fn notes_kind_name(k: NotesKind) -> &'static str {
 }
 
 /// `notes-kind`: convert footnotes ↔ endnotes.
-pub fn notes_kind(pkg: &mut Package, to: NotesKind) -> Result<Value, CliError> {
+/// With `merge`, also where the document has both.
+pub fn notes_kind(pkg: &mut Package, to: NotesKind, merge: bool) -> Result<Value, CliError> {
     let from_ref: &[u8] = match to {
         NotesKind::Endnotes => b"<w:footnoteReference",
         _ => b"<w:endnoteReference",
     };
-    let refs = pkg
-        .get_part("word/document.xml")
-        .map(|d| count_sub(d, from_ref))
-        .unwrap_or(0);
-    convert_notes_kind(pkg, to).map_err(op_err)?;
-    Ok(json!({ "to": notes_kind_name(to), "references_converted": refs }))
+    let refs = |pkg: &Package| {
+        pkg.get_part("word/document.xml")
+            .map_or(0, |d| count_sub(d, from_ref))
+    };
+    let before = refs(pkg);
+    if merge {
+        merge_notes_kind(pkg, to).map_err(op_err)?;
+    } else {
+        convert_notes_kind(pkg, to).map_err(op_err)?;
+    }
+    Ok(json!({
+        "to": notes_kind_name(to),
+        "references_converted": before.saturating_sub(refs(pkg)),
+        "left_both_kinds": !merge && has_both_note_kinds(pkg).map_err(op_err)?,
+    }))
 }
 
 fn count_sub(hay: &[u8], needle: &[u8]) -> usize {
@@ -315,7 +325,7 @@ pub fn sanitize(pkg: &mut Package, opts: &SanitizeOptions) -> Result<Value, CliE
     });
     let metadata = opts
         .metadata
-        .then(|| json!({ "removed": r.metadata_removed }));
+        .then(|| json!({ "removed": r.metadata_removed, "kept": r.kept }));
     let rsids = opts
         .rsids
         .then(|| json!({ "attrs_removed": r.rsid_attrs_removed }));

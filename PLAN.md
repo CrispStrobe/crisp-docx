@@ -241,7 +241,7 @@ Out of original scope but landed naturally:
 
 ### 🟡 Phase H — Distribution
 
-- [x] CI matrix (fmt / clippy / test / build-wheel) on linux × macos × windows × py 3.10/3.11/3.12.
+- [x] CI matrix (fmt / clippy / test / wheels) on linux × macos × windows × py 3.10/3.11/3.12, in four jobs. Pull requests run three of them, macOS only on main and by hand.
 - [x] PUBLISH.md checklist with the exact two-command crates.io publish flow.
 - [x] Cargo.toml metadata audit — every crate has description / keywords / categories; sibling-dep crates explicitly `publish = false`.
 - [ ] **Actually run `cargo publish -p crisp-docx-core` then `crisp-docx-cli`.** Needs the user's crates.io token (skipped from the agent session).
@@ -249,7 +249,7 @@ Out of original scope but landed naturally:
 - [x] release.yml publishes `SHA256SUMS` for every release asset (binaries, wheels); the checksum job no longer depends on a checkout (`GH_REPO`).
 - [x] CI: concurrency (superseded runs cancelled), docs-only changes skipped, PR wheels on one Python per OS (full 3 × 3 on main).
 - [ ] **Tag `v0.2.0`** after the contract/pipeline PR merges: bump `workspace.package.version` and the `version = "0.1.0"` path-dep pins to `0.2.0`, rename `## [Unreleased]` in CHANGELOG.md to `## [0.2.0] — <date>`, then `git tag v0.2.0 && git push origin v0.2.0` (release.yml extracts the CHANGELOG section as the release notes).
-- [ ] **Upload Python wheel to PyPI** — extend `build-wheel` CI to push to PyPI on tag.
+- [ ] **Upload Python wheel to PyPI** — extend the wheels in CI to push to PyPI on tag.
 
 ### ✅ Phase I — Machine contract and publishing pipeline *(2026-12)*
 
@@ -345,18 +345,29 @@ shipped includes:
 
 ## 9. What's pending and doable now
 
+Next, in this order:
+
+1. **Text without `.`, `!` or `?`** (verse, lists in one paragraph): alignment compares
+   sentences and has nothing to divide there.
+2. **Styles that a document lacks.** Converted notes keep the footnote styles where the
+   document defines none for endnotes. Word adds its own then.
+
 Doable from this repo's working tree, no external systems required:
 
-- **Live-test the format-preservation v0.2 pipeline.** Run `crisp-translate --features align` against the Vielfalt cs15.docx with a real LLM + multilingual-MiniLM aligner, then open the output in Word and check bold/italic spans survived word-order reordering. This is the load-bearing test that confirms the alignment bridge actually works on real prose; we have unit tests but no end-to-end Word-renders-correctly check.
+- **Install with one command.** `cargo install --git` fails even for `crisp-docx-cli`, because
+  the workspace has members with path dependencies on CrispEmbed and CrispASR. Give `align`,
+  `llm` and `crisp-translate-cli` a workspace of their own (`package.workspace`), or publish
+  `core` and `cli` (below). The README has the way with three clones.
+- **Open a translated document in Word itself.** `crisp-translate --preserve-formatting` was run on a real report with a local model; so far LibreOffice and the validator of the Open XML SDK have checked the results.
+- **Try SmartArt made in Word.** Only a constructed file was at hand.
 - **Tests for the `secrets` module in CrispSorter** — there's already a `keyring::mock::default_credential_builder` pattern used by `src/images/crisplens/secret.rs`. Mirror that for `src/secrets/mod.rs`.
 - **Surface `secrets_list_accounts`** so the Settings UI can show "you have keys stored for: OpenAI, Groq, Nebius" and let users delete individual ones without going through Keychain Access directly.
-- **CHANGELOG.md** for both repos — none exists yet.
 - **Document the workspace.dependencies pattern in CONTRIBUTING.md** so the next person to add a crate doesn't have to reverse-engineer the path-dep + version trick.
 
 Doable but needs an external nudge (you, the human, runs a command):
 
 - **Publish `crisp-docx-core` + `crisp-docx-cli` to crates.io.** PUBLISH.md has the two-command recipe; you run `cargo login` then ask me to continue. Same for PyPI — needs a token.
-- **Tag `v0.1.0`.** Triggers the existing release.yml binary builds.
+- **Tag `v0.2.0`.** The binaries and wheels of v0.1.0 are from May 2026 and lack most of what the README describes. The tag starts release.yml.
 
 Out of scope (needs a separate decision):
 

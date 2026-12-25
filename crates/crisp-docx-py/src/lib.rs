@@ -21,16 +21,17 @@ use crisp_docx_core::{
     analyze_blueprint as core_analyze, apply_heading_inferences as core_apply_inferences,
     apply_style_mapping as core_apply_styles, check_package as core_check,
     convert_notes_kind as core_convert, infer_heading_levels as core_infer,
-    inject_footnotes as core_inject, normalize_tags as core_normalize, open, save,
-    strip_paragraph_bold as core_unbold, strip_rsids as core_strip,
-    transplant_body as core_transplant, NotesKind, StyleIndex, StyleMapper,
+    inject_footnotes as core_inject, merge_notes_kind as core_merge,
+    normalize_tags as core_normalize, open, save, strip_paragraph_bold as core_unbold,
+    strip_rsids as core_strip, transplant_body as core_transplant, NotesKind, StyleIndex,
+    StyleMapper,
 };
 use crisp_docx_core::{
     check_notes as core_check_notes, sanitize as core_sanitize,
     typography_in_package as core_typography, RevisionMode, SanitizeOptions, TypographyOptions,
 };
 
-#[pyclass(eq, eq_int)]
+#[pyclass(name = "NotesKind", eq, eq_int)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PyNotesKind {
     Footnotes,
@@ -76,12 +77,19 @@ fn normalize_tags(path: PathBuf, output: Option<PathBuf>) -> PyResult<usize> {
     Ok(n)
 }
 
-/// Convert the docx between footnotes and endnotes.
+/// Convert the docx between footnotes and endnotes. A document with both is left as it
+/// is, unless `merge` is true.
 #[pyfunction]
-#[pyo3(signature = (path, target, output=None))]
-fn convert_notes_kind(path: PathBuf, target: PyNotesKind, output: Option<PathBuf>) -> PyResult<()> {
+#[pyo3(signature = (path, target, output=None, merge=false))]
+fn convert_notes_kind(
+    path: PathBuf,
+    target: PyNotesKind,
+    output: Option<PathBuf>,
+    merge: bool,
+) -> PyResult<()> {
     let mut pkg = open(&path).map_err(map_err)?;
-    core_convert(&mut pkg, target.into()).map_err(map_err)?;
+    let convert = if merge { core_merge } else { core_convert };
+    convert(&mut pkg, target.into()).map_err(map_err)?;
     let dest = output.unwrap_or(path);
     save(&pkg, &dest).map_err(map_err)?;
     Ok(())
@@ -409,6 +417,7 @@ fn sanitize(
     d.set_item("rows_removed", r.rows_removed)?;
     d.set_item("metadata_removed", r.metadata_removed)?;
     d.set_item("rsid_attrs_removed", r.rsid_attrs_removed)?;
+    d.set_item("kept", r.kept)?;
     d.set_item("parts_removed", r.parts_removed)?;
     Ok(d.into())
 }
@@ -437,6 +446,8 @@ fn check_notes(py: Python<'_>, path: PathBuf) -> PyResult<PyObject> {
 #[pymodule]
 fn crisp_docx(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyNotesKind>()?;
+    // The name it had before.
+    m.add("PyNotesKind", m.getattr("NotesKind")?)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_function(wrap_pyfunction!(strip_rsids, m)?)?;
     m.add_function(wrap_pyfunction!(normalize_tags, m)?)?;

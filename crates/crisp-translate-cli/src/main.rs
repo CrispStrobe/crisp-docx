@@ -20,7 +20,7 @@
 //! over with `--preserve-formatting`; without it, a paragraph is formatted evenly.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
@@ -28,17 +28,21 @@ use clap::{Parser, ValueEnum};
 
 use crisp_docx_align::{estimate_links, word_ranges};
 use crisp_docx_core::ns::PART_DOCUMENT;
-use crisp_docx_core::{is_right_to_left, Story, Translation, WordLinks};
+use crisp_docx_core::{is_right_to_left, Emphasis, Links, Story, Translation, WordLinks};
 use crisp_docx_llm::{
     is_untranslated, Glossary, Language, LlmTranslator, ProviderConfig, ProviderKind,
     TranslateOptions,
 };
 
+mod gaps;
 mod labels;
 mod numbers;
 mod pieces;
+mod previous;
 mod progress;
+mod similar;
 use numbers::NumberFormat;
+use previous::Previous;
 use progress::Progress;
 
 /// Exit code if the output was written but some paragraphs are not translated.
@@ -91,6 +95,15 @@ struct Cli {
     #[arg(long, value_name = "FILE")]
     glossary: Option<PathBuf>,
 
+    /// An earlier version of the document and its translation. Paragraphs that have
+    /// not changed since then keep that translation, with all corrections made to
+    /// it, words made bold, italic, underlined, highlighted or colored, and changed
+    /// links, and are not sent to the provider. A paragraph with small changes is sent
+    /// together with its earlier version and translation, so that the model can keep
+    /// the words.
+    #[arg(long, num_args = 2, value_names = ["SOURCE", "TRANSLATION"])]
+    previous: Vec<PathBuf>,
+
     /// LLM provider. Multiple `--provider` flags chain as fallbacks
     /// (first one tried first). When omitted, all providers whose API key
     /// env var is set are chained, in the order groq, cerebras, openai,
@@ -110,6 +123,7 @@ struct Cli {
 
     /// Don't actually call the LLM — just print extracted paragraph
     /// texts to stdout and exit. Useful for dry-running large docs.
+    /// With `--previous`, print only those that would be translated.
     #[arg(long)]
     dry_run: bool,
 
@@ -197,6 +211,13 @@ async fn main() -> Result<ExitCode> {
         };
     }
 
+    if let Some((input, output)) = other_format(&cli.input, &cli.output) {
+        anyhow::bail!(
+            "the input is a .{input} file and stays one, but Word does not open it with the name \
+             .{output}. Please name the output {}",
+            cli.output.with_extension(&input).display()
+        );
+    }
     let glossary = match &cli.glossary {
         Some(path) => {
             let list = std::fs::read_to_string(path)
@@ -216,6 +237,15 @@ async fn main() -> Result<ExitCode> {
     // Name of each paragraph for messages: "12", "footnotes.xml 3".
     let mut names: Vec<String> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
+    let previous = match cli.previous.as_slice() {
+        [source, translation] => Some(Previous::open(source, translation)?),
+        _ => None,
+    };
+    // For each paragraph the translation that it keeps.
+    let mut kept: Vec<Option<String>> = Vec::new();
+    // And what is emphasized in it, for each part.
+    let mut emphasized: Vec<Vec<Option<Emphasis>>> = Vec::new();
+    let mut linked: Vec<Vec<Option<Links>>> = Vec::new();
     let mut parts = Story::parts(&pkg).context("reading the parts of the document")?;
     let mut drawings: Vec<String> = Vec::new();
     for part in &parts {
@@ -239,6 +269,27 @@ async fn main() -> Result<ExitCode> {
             Some(file) => format!("{file} {i:03}"),
             None => format!("{part} {i:03}"),
         }));
+        kept.extend(match &previous {
+            Some(previous) => previous.translations(&part, &texts),
+            None => vec![None; texts.len()],
+        });
+        emphasized.push(match &previous {
+            Some(previous) => previous.emphasis(&story),
+            None => Vec::new(),
+        });
+        linked.push(match &previous {
+            Some(previous) => {
+                let mut links = previous.links(&story, &pkg)?;
+                // Links that are all gone were rather lost than removed.
+                for (to, source) in links.iter_mut().zip(story.links(&pkg)?) {
+                    if !source.is_empty() && to.as_ref().is_some_and(Links::is_empty) {
+                        *to = None;
+                    }
+                }
+                links
+            }
+            None => Vec::new(),
+        });
         paragraphs.extend(texts);
         stories.push(story);
     }
@@ -248,9 +299,33 @@ async fn main() -> Result<ExitCode> {
         cli.input.display()
     );
 
+    if let Some(previous) = &previous {
+        let has_words = |i: &usize| !pieces::pieces(&paragraphs[*i]).is_empty();
+        let with_words = (0..paragraphs.len()).filter(has_words);
+        let (is_kept, others): (Vec<usize>, _) = with_words.partition(|&i| kept[i].is_some());
+        let count = is_kept.len();
+        info!("{count} paragraph(s) keep their previous translation");
+        if count == 0 && !others.is_empty() {
+            eprintln!(
+                "warning: no paragraph is the same as in {}. Is it the earlier version?",
+                cli.previous[0].display()
+            );
+        }
+        if previous.unmatched > 0 {
+            eprintln!(
+                "warning: for {} paragraph(s) of {} no translation was found in {}",
+                previous.unmatched,
+                cli.previous[0].display(),
+                cli.previous[1].display()
+            );
+        }
+    }
+
     if cli.dry_run {
-        for (name, t) in names.iter().zip(&paragraphs) {
-            println!("[{name}] {t}");
+        for ((name, t), kept) in names.iter().zip(&paragraphs).zip(&kept) {
+            if kept.is_none() {
+                println!("[{name}] {t}");
+            }
         }
         return Ok(ExitCode::SUCCESS);
     }
@@ -307,6 +382,7 @@ async fn main() -> Result<ExitCode> {
     let mut seen = HashSet::new();
     let mut texts: Vec<&str> = with_words
         .iter()
+        .filter(|&&i| kept[i].is_none())
         .flat_map(|&i| pieces::pieces(&paragraphs[i]))
         .collect();
     texts.retain(|text| seen.insert(*text));
@@ -342,6 +418,20 @@ async fn main() -> Result<ExitCode> {
             progress.path().display()
         );
     }
+    // New labels, captions and lines of a table of contents follow those that are kept.
+    for (source, translation) in paragraphs.iter().zip(&kept) {
+        let Some(translation) = translation else {
+            continue;
+        };
+        for (piece, translation) in pieces::pairs(source, translation) {
+            if progress.get(piece).is_none() && glossary.unused(piece, translation).is_empty() {
+                progress.add(piece, translation.to_string())?;
+            }
+            if progress.get(piece).is_some() && seen.insert(piece) {
+                texts.push(piece);
+            }
+        }
+    }
     // Keeping the word order helps the aligner but makes the text worse.
     #[cfg(feature = "align")]
     let keep_order = aligner.is_some();
@@ -350,23 +440,41 @@ async fn main() -> Result<ExitCode> {
     // Of labels such as "Figure 1.2" one goes first and the others follow it.
     // Those that cannot are translated on their own.
     follow_labels(&texts, &mut progress)?;
-    let mut seen = HashSet::new();
+    // For texts that have changed a little, what they were before.
+    let examples = previous.as_ref().map(Previous::examples);
+    let earlier: HashMap<&str, (&str, &str)> = match &examples {
+        Some(examples) => {
+            let new = texts.iter().filter(|text| progress.get(text).is_none());
+            new.filter_map(|&text| Some((text, examples.find(text)?)))
+                .collect()
+        }
+        None => HashMap::new(),
+    };
+    let mut kinds = HashSet::new();
     let first: Vec<&str> = texts
         .iter()
         .copied()
         .filter(|text| progress.get(text).is_none())
-        .filter(|text| labels::words(text).map_or(true, |words| seen.insert(words)))
+        .filter(|text| labels::words(text).map_or(true, |words| kinds.insert(words)))
         .collect();
     let (mut progress, mut errors) =
-        translate_all(&translator, &first, progress, keep_order, &cli).await?;
+        translate_all(&translator, &first, &earlier, progress, keep_order, &cli).await?;
     follow_labels(&texts, &mut progress)?;
     let is_tried = |text: &&str| progress.get(text).is_some() || errors.contains_key(text);
     if first.iter().all(is_tried) {
         let rest: Vec<&str> = texts.iter().copied().filter(|t| !is_tried(t)).collect();
         if !rest.is_empty() {
-            let (all, more) = translate_all(&translator, &rest, progress, keep_order, &cli).await?;
+            let (all, more) =
+                translate_all(&translator, &rest, &earlier, progress, keep_order, &cli).await?;
             progress = all;
             errors.extend(more);
+        }
+    }
+    for (text, &before) in &earlier {
+        let translation = progress.get(text);
+        let kept = translation.and_then(|t| similar::keep_sentences(text, before, t));
+        if let Some(kept) = kept {
+            progress.add(text, kept)?;
         }
     }
     agree_on_labels(&texts, &mut progress)?;
@@ -380,14 +488,16 @@ async fn main() -> Result<ExitCode> {
     let mut translations: Vec<Option<Translation>> = vec![None; paragraphs.len()];
     let mut succeeded = 0;
     let mut untranslated = Vec::new();
+    let mut without_change = Vec::new();
     let mut without_term: Vec<(&str, Vec<&str>)> = Vec::new();
     let mut other_numbers: Vec<String> = Vec::new();
     for &i in &with_words {
         let name = &names[i];
         let source = &paragraphs[i];
-        let text = match pieces::replace(source, known) {
-            Ok(text) => text,
-            Err(piece) => {
+        let text = match (&kept[i], pieces::replace(source, known)) {
+            (Some(text), _) => text.clone(),
+            (None, Ok(text)) => text,
+            (None, Err(piece)) => {
                 if let Some(e) = errors.get(piece) {
                     eprintln!(
                         "warning: paragraph {name}: not translated, keeping the source text: {e}"
@@ -399,6 +509,13 @@ async fn main() -> Result<ExitCode> {
         succeeded += 1;
         if is_untranslated(source, &text) {
             untranslated.push(name.as_str());
+        }
+        let is_ignored = |piece: &&str| {
+            let earlier = earlier.get(piece).map(|(_, to)| *to);
+            earlier.is_some() && earlier == progress.get(piece)
+        };
+        if kept[i].is_none() && pieces::pieces(source).iter().any(is_ignored) {
+            without_change.push(name.as_str());
         }
         let (lost, new) = numbers::changed(source, &text);
         if !lost.is_empty() {
@@ -451,6 +568,14 @@ async fn main() -> Result<ExitCode> {
             untranslated.join(", ")
         );
     }
+    if !without_change.is_empty() {
+        eprintln!(
+            "warning: check {} paragraph(s) that have changed in the source but have the same \
+             translation as before: {}",
+            without_change.len(),
+            without_change.join(", ")
+        );
+    }
     for change in other_numbers {
         eprintln!("warning: check the numbers: the translation of paragraph {change}");
     }
@@ -464,14 +589,24 @@ async fn main() -> Result<ExitCode> {
     // ── Step 4: write back ────────────────────────────────────────────
     let before = pkg.clone();
     let mut rest = translations.as_slice();
-    for story in &mut stories {
+    let looks = emphasized.into_iter().zip(linked);
+    for (story, (mut emphasized, linked)) in stories.iter_mut().zip(looks) {
         let (own, others) = rest.split_at(story.texts().len());
         rest = others;
         if own.iter().all(Option::is_none) {
             continue;
         }
+        // A translation without any emphasis can be from a run that lost it.
+        for ((to, source), new) in emphasized.iter_mut().zip(story.emphasis()).zip(own) {
+            let finds_it = new.as_ref().is_some_and(|new| new.run_formatting);
+            if finds_it && !source.is_even() && to.as_ref().is_some_and(Emphasis::is_even) {
+                *to = None;
+            }
+        }
         story
             .translate(own)
+            .and_then(|()| story.set_emphasis(&emphasized))
+            .and_then(|()| story.set_links(&mut pkg, &linked))
             .with_context(|| format!("writing the translation into {}", story.part()))?;
         story.save(&mut pkg);
     }
@@ -539,6 +674,17 @@ async fn main() -> Result<ExitCode> {
     }
     progress.finish();
     Ok(ExitCode::SUCCESS)
+}
+
+/// The extensions of two files if they stand for different formats of Word.
+fn other_format(input: &Path, output: &Path) -> Option<(String, String)> {
+    let format = |path: &Path| {
+        let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+        let is_word = matches!(&*extension, "docx" | "docm" | "dotx" | "dotm");
+        is_word.then_some(extension)
+    };
+    let formats = (format(input)?, format(output)?);
+    (formats.0 != formats.1).then_some(formats)
 }
 
 /// Load the alignment model and check that it can align words: some models,
@@ -677,6 +823,7 @@ fn restore_references(texts: &[&str], progress: &mut Progress) -> Result<()> {
 async fn translate_all<'a>(
     translator: &LlmTranslator,
     texts: &[&'a str],
+    earlier: &HashMap<&str, (&str, &str)>,
     mut progress: Progress,
     keep_order: bool,
     cli: &Cli,
@@ -688,8 +835,19 @@ async fn translate_all<'a>(
     let started = std::time::Instant::now();
     let mut answers = stream::iter(texts)
         .map(|&text| async move {
-            let answer = translator.translate_text_with(text, src, tgt, keep_order);
-            (text, answer.await)
+            let answer = match earlier.get(text) {
+                Some(&earlier) => {
+                    translator
+                        .translate_changed_text(text, earlier, src, tgt, keep_order)
+                        .await
+                }
+                None => {
+                    translator
+                        .translate_text_with(text, src, tgt, keep_order)
+                        .await
+                }
+            };
+            (text, answer)
         })
         .buffer_unordered(cli.concurrency.max(1));
 

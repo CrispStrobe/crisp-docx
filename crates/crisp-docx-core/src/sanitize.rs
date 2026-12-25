@@ -15,13 +15,21 @@
 //!   properties in schema order. `w:trackRevisions` is switched off.
 //! * **metadata** — `dc:creator`, `cp:lastModifiedBy` (core properties),
 //!   `Company`, `Manager`, `Template` (app properties), the attached
-//!   template path in `settings.xml`, and `people.xml` (author list).
-//! * **rsids** — the [`crate::strip_rsids`] pass.
+//!   template and the data source of a form letter in `settings.xml`,
+//!   `people.xml` (author list) and the preview picture. Properties that other
+//!   programs added and embedded files stay; [`SanitizeReport::kept`] names them.
+//! * **rsids** — the [`crate::strip_rsids`] pass, and the lists of them in
+//!   `settings.xml` and `styles.xml`.
+//!
+//! All of this goes for the building blocks (`word/glossary/`) too.
+
+use std::collections::HashSet;
 
 use crate::error::Result;
-use crate::ns::{PART_CONTENT_TYPES, PART_DOCUMENT_RELS, PART_SETTINGS, W};
-use crate::package::Package;
+use crate::ns::{PART_CONTENT_TYPES, PART_DOCUMENT, W};
+use crate::package::{resolve_target, Package};
 use crate::rsid_strip::strip_rsids;
+use crate::story::{related_parts, Story, STORY_KINDS};
 use crate::xml_tree::{unescape, Document, Elem, Node};
 
 /// What to do with tracked changes.
@@ -68,7 +76,7 @@ pub struct SanitizeReport {
     /// Table rows removed (deleted rows accepted / inserted rows rejected).
     pub rows_removed: usize,
     /// Metadata fields removed (`creator`, `lastModifiedBy`, `Company`,
-    /// `Manager`, `Template`, `attachedTemplate`).
+    /// `Manager`, `Template`, `attachedTemplate`, `mailMerge`).
     pub metadata_removed: Vec<String>,
     /// rsid / paraId attributes removed.
     pub rsid_attrs_removed: usize,
@@ -76,6 +84,9 @@ pub struct SanitizeReport {
     pub parts_removed: Vec<String>,
     /// Whether `w:trackRevisions` was switched off in `settings.xml`.
     pub track_revisions_disabled: bool,
+    /// With `metadata`: what may still name people and is kept, such as document
+    /// properties that other programs added, and embedded files.
+    pub kept: Vec<String>,
 }
 
 const REL_SUFFIX_COMMENTS: &[&str] = &[
@@ -85,7 +96,13 @@ const REL_SUFFIX_COMMENTS: &[&str] = &[
     "/commentsExtensible",
 ];
 const REL_SUFFIX_PEOPLE: &[&str] = &["/people"];
-const PART_SETTINGS_RELS: &str = "word/_rels/settings.xml.rels";
+const REL_SUFFIX_MAIL_MERGE: &[&str] = &[
+    "/mailMergeSource",
+    "/mailMergeHeaderSource",
+    "/recipientData",
+];
+const REL_SUFFIX_THUMBNAIL: &[&str] = &["/metadata/thumbnail"];
+const PART_ROOT_RELS: &str = "_rels/.rels";
 const PART_CORE: &str = "docProps/core.xml";
 const PART_APP: &str = "docProps/app.xml";
 
@@ -100,9 +117,11 @@ pub fn sanitize(pkg: &mut Package, opts: &SanitizeOptions) -> Result<SanitizeRep
     }
     if opts.metadata {
         remove_metadata(pkg, &mut report)?;
+        report.kept = find_kept(pkg)?;
     }
     if opts.rsids {
         report.rsid_attrs_removed = strip_rsids(pkg)?;
+        remove_rsid_lists(pkg)?;
     }
     Ok(report)
 }
@@ -124,44 +143,48 @@ fn is_w(e: &Elem, w: &[u8], local: &str) -> bool {
     wlocal(e, w) == Some(local.as_bytes())
 }
 
-/// Every part that holds story content (body, notes, headers, footers,
-/// comments).
-fn story_parts(pkg: &Package) -> Vec<String> {
-    pkg.parts()
-        .map(|(n, _)| n)
-        .filter(|n| {
-            let Some(file) = n.strip_prefix("word/") else {
-                return false;
-            };
-            !file.contains('/')
-                && file.ends_with(".xml")
-                && (file == "document.xml"
-                    || file == "footnotes.xml"
-                    || file == "endnotes.xml"
-                    || file == "comments.xml"
-                    || file.starts_with("header")
-                    || file.starts_with("footer"))
-        })
-        .map(str::to_string)
-        .collect()
+/// The document and its building blocks. Each has notes, headers and so on of its own.
+fn main_parts(pkg: &Package) -> Result<Vec<String>> {
+    let mut out = vec![PART_DOCUMENT.to_string()];
+    out.extend(Story::glossary_part(pkg)?);
+    Ok(out)
 }
 
-/// Resolve a relationship target against the directory of its source part.
-fn resolve_target(base_dir: &str, target: &str) -> String {
-    if let Some(abs) = target.strip_prefix('/') {
-        return abs.to_string();
-    }
-    let mut parts: Vec<&str> = base_dir.split('/').filter(|s| !s.is_empty()).collect();
-    for seg in target.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            s => parts.push(s),
+/// The parts of these kinds that belong to `main`, also under their usual names if a
+/// damaged file has no relationship to them.
+fn companions(pkg: &Package, main: &str, kinds: &[&str]) -> Result<Vec<String>> {
+    let mut out = related_parts(pkg, main, kinds)?;
+    let (folder, _) = rels_of(main);
+    for kind in kinds {
+        let usual = format!("{folder}/{kind}.xml");
+        if pkg.get_part(&usual).is_some() && !out.contains(&usual) {
+            out.push(usual);
         }
     }
-    parts.join("/")
+    Ok(out)
+}
+
+/// Every part that holds story content: the main text, notes, headers, footers and
+/// comments of the document and of its building blocks.
+pub(crate) fn story_parts(pkg: &Package) -> Result<Vec<String>> {
+    let mut out = main_parts(pkg)?;
+    for main in main_parts(pkg)? {
+        out.extend(related_parts(pkg, &main, &STORY_KINDS)?);
+    }
+    // Damaged files may have parts that no relationship names.
+    let orphans = pkg.parts().map(|(name, _)| name).filter(|name| {
+        let file = name.strip_prefix("word/").unwrap_or_default();
+        file.ends_with(".xml")
+            && !file.contains('/')
+            && STORY_KINDS.iter().any(|kind| file.starts_with(kind))
+            && !file.starts_with("commentsE")
+            && !file.starts_with("commentsI")
+    });
+    out.extend(orphans.map(str::to_string));
+    out.retain(|part| pkg.get_part(part).is_some());
+    let mut seen = HashSet::new();
+    out.retain(|part| seen.insert(part.clone()));
+    Ok(out)
 }
 
 /// Remove relationships (and the parts they point to) whose type ends in
@@ -177,6 +200,7 @@ fn remove_related_parts(
     };
     let mut rels = Document::parse(bytes, rels_part)?;
     let mut targets = Vec::new();
+    let before = rels.root.children.len();
     rels.root.children.retain(|n| {
         let Node::Elem(e) = n else { return true };
         let ty = e.attr(b"Type").map(unescape).unwrap_or_default();
@@ -191,7 +215,7 @@ fn remove_related_parts(
         }
         true
     });
-    if targets.is_empty() {
+    if rels.root.children.len() == before {
         return Ok(Vec::new());
     }
     pkg.set_part(rels_part, rels.to_bytes());
@@ -200,18 +224,21 @@ fn remove_related_parts(
         if pkg.remove_part(&part) {
             removed.push(part.clone());
         }
-        let (dir, file) = part.rsplit_once('/').unwrap_or(("", part.as_str()));
-        let own_rels = if dir.is_empty() {
-            format!("_rels/{file}.rels")
-        } else {
-            format!("{dir}/_rels/{file}.rels")
-        };
+        let (_, own_rels) = rels_of(&part);
         if pkg.remove_part(&own_rels) {
             removed.push(own_rels);
         }
         remove_override(pkg, &part)?;
     }
     Ok(removed)
+}
+
+/// The folder of a part and the name of its relationships.
+fn rels_of(part: &str) -> (&str, String) {
+    match part.rsplit_once('/') {
+        Some((dir, file)) => (dir, format!("{dir}/_rels/{file}.rels")),
+        None => ("", format!("_rels/{part}.rels")),
+    }
 }
 
 fn remove_override(pkg: &mut Package, part: &str) -> Result<()> {
@@ -253,17 +280,55 @@ fn edit_part(
     Ok(changed)
 }
 
+/// Remove the child elements that `is_unwanted` names. Returns whether there were any.
+fn remove_children(e: &mut Elem, is_unwanted: impl Fn(&Elem) -> bool) -> bool {
+    let before = e.children.len();
+    e.children
+        .retain(|n| !matches!(n, Node::Elem(c) if is_unwanted(c)));
+    e.children.len() != before
+}
+
+/// The list of all editing sessions in the settings, and the session of each style.
+fn remove_rsid_lists(pkg: &mut Package) -> Result<()> {
+    for main in main_parts(pkg)? {
+        for part in companions(pkg, &main, &["settings"])? {
+            edit_part(pkg, &part, |doc, w| {
+                remove_children(&mut doc.root, |c| is_w(c, w, "rsids"))
+            })?;
+        }
+        for part in companions(pkg, &main, &["styles", "stylesWithEffects"])? {
+            edit_part(pkg, &part, |doc, w| {
+                let mut changed = false;
+                for style in &mut doc.root.children {
+                    if let Node::Elem(style) = style {
+                        changed |= remove_children(style, |c| is_w(c, w, "rsid"));
+                    }
+                }
+                changed
+            })?;
+        }
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // comments
 
 fn remove_comments(pkg: &mut Package, report: &mut SanitizeReport) -> Result<()> {
-    if let Some(bytes) = pkg.get_part("word/comments.xml") {
-        let doc = Document::parse(bytes, "word/comments.xml")?;
-        let w = w_prefix(&doc);
-        report.comments_removed = doc.root.elems().filter(|e| is_w(e, &w, "comment")).count();
+    let main_parts = main_parts(pkg)?;
+    let mut comments = Vec::new();
+    for main in &main_parts {
+        comments.extend(companions(pkg, main, &["comments"])?);
     }
-    for part in story_parts(pkg) {
-        if part == "word/comments.xml" {
+    for part in &comments {
+        if let Some(bytes) = pkg.get_part(part) {
+            let doc = Document::parse(bytes, part)?;
+            let w = w_prefix(&doc);
+            report.comments_removed += doc.root.elems().filter(|e| is_w(e, &w, "comment")).count();
+        }
+    }
+    for part in story_parts(pkg)? {
+        if comments.contains(&part) {
             continue;
         }
         let mut n = 0;
@@ -273,8 +338,29 @@ fn remove_comments(pkg: &mut Package, report: &mut SanitizeReport) -> Result<()>
         })?;
         report.comment_anchors_removed += n;
     }
-    let removed = remove_related_parts(pkg, PART_DOCUMENT_RELS, "word", REL_SUFFIX_COMMENTS)?;
-    report.parts_removed.extend(removed);
+    for main in &main_parts {
+        let (folder, rels) = rels_of(main);
+        let removed = remove_related_parts(pkg, &rels, folder, REL_SUFFIX_COMMENTS)?;
+        report.parts_removed.extend(removed);
+        remove_unrelated(pkg, folder, REL_SUFFIX_COMMENTS, report)?;
+    }
+    Ok(())
+}
+
+/// Remove the parts of these kinds that have their usual names but no relationship.
+fn remove_unrelated(
+    pkg: &mut Package,
+    folder: &str,
+    suffixes: &[&str],
+    report: &mut SanitizeReport,
+) -> Result<()> {
+    for suffix in suffixes {
+        let part = format!("{folder}{suffix}.xml");
+        if pkg.remove_part(&part) {
+            remove_override(pkg, &part)?;
+            report.parts_removed.push(part);
+        }
+    }
     Ok(())
 }
 
@@ -341,11 +427,12 @@ fn resolve_revisions(
     mode: RevisionMode,
     report: &mut SanitizeReport,
 ) -> Result<()> {
-    let mut parts = story_parts(pkg);
-    parts.extend([
-        "word/styles.xml".to_string(),
-        "word/numbering.xml".to_string(),
-    ]);
+    let mut parts = story_parts(pkg)?;
+    let mut settings = Vec::new();
+    for main in main_parts(pkg)? {
+        parts.extend(companions(pkg, &main, &["styles", "numbering"])?);
+        settings.extend(companions(pkg, &main, &["settings"])?);
+    }
     for part in parts {
         let mut local = SanitizeReport::default();
         edit_part(pkg, &part, |doc, w| {
@@ -360,14 +447,11 @@ fn resolve_revisions(
         report.paragraphs_merged += local.paragraphs_merged;
         report.rows_removed += local.rows_removed;
     }
-    report.track_revisions_disabled = edit_part(pkg, PART_SETTINGS, |doc, w| {
-        let before = doc.root.children.len();
-        doc.root.children.retain(|c| match c {
-            Node::Elem(c) => !is_w(c, w, "trackRevisions"),
-            _ => true,
-        });
-        doc.root.children.len() != before
-    })?;
+    for part in settings {
+        report.track_revisions_disabled |= edit_part(pkg, &part, |doc, w| {
+            remove_children(&mut doc.root, |c| is_w(c, w, "trackRevisions"))
+        })?;
+    }
     Ok(())
 }
 
@@ -638,46 +722,71 @@ fn remove_metadata(pkg: &mut Package, report: &mut SanitizeReport) -> Result<()>
         })?;
         report.metadata_removed.extend(removed);
     }
-    // settings.xml: <w:attachedTemplate r:id="…"/> points at a local path.
-    let mut template_rel: Option<String> = None;
-    let had_template = edit_part(pkg, PART_SETTINGS, |doc, w| {
-        let before = doc.root.children.len();
-        doc.root.children.retain(|n| match n {
-            Node::Elem(e) if is_w(e, w, "attachedTemplate") => {
-                template_rel = e
-                    .attrs
-                    .iter()
-                    .find(|(k, _)| k.ends_with(b":id"))
-                    .map(|(_, v)| unescape(v));
-                false
+    // The template and the data source of a form letter are named with their local paths.
+    for main in main_parts(pkg)? {
+        for part in companions(pkg, &main, &["settings"])? {
+            for (name, suffixes) in [
+                ("attachedTemplate", &["/attachedTemplate"][..]),
+                ("mailMerge", REL_SUFFIX_MAIL_MERGE),
+            ] {
+                let found = edit_part(pkg, &part, |doc, w| {
+                    remove_children(&mut doc.root, |c| is_w(c, w, name))
+                })?;
+                if found {
+                    report.metadata_removed.push(name.into());
+                }
+                let (folder, rels) = rels_of(&part);
+                let removed = remove_related_parts(pkg, &rels, folder, suffixes)?;
+                report.parts_removed.extend(removed);
             }
-            _ => true,
-        });
-        doc.root.children.len() != before
-    })?;
-    if had_template {
-        report.metadata_removed.push("attachedTemplate".into());
-        if let Some(id) = template_rel {
-            edit_part(pkg, PART_SETTINGS_RELS, |doc, _| {
-                let before = doc.root.children.len();
-                doc.root.children.retain(|n| match n {
-                    Node::Elem(e) => e.attr(b"Id").map(unescape).as_deref() != Some(id.as_str()),
-                    _ => true,
-                });
-                doc.root.children.len() != before
-            })?;
         }
+        let (folder, rels) = rels_of(&main);
+        let removed = remove_related_parts(pkg, &rels, folder, REL_SUFFIX_PEOPLE)?;
+        report.parts_removed.extend(removed);
+        remove_unrelated(pkg, folder, REL_SUFFIX_PEOPLE, report)?;
     }
-    let removed = remove_related_parts(pkg, PART_DOCUMENT_RELS, "word", REL_SUFFIX_PEOPLE)?;
+    // A picture of the first page as it was when the document was saved.
+    let removed = remove_related_parts(pkg, PART_ROOT_RELS, "", REL_SUFFIX_THUMBNAIL)?;
     report.parts_removed.extend(removed);
     Ok(())
+}
+
+/// What may still say something about people, and is not removed because fields,
+/// reference managers or readers need it.
+fn find_kept(pkg: &Package) -> Result<Vec<String>> {
+    let mut kept = Vec::new();
+    for part in related_parts(pkg, "", &["custom-properties"])? {
+        let Some(bytes) = pkg.get_part(&part) else {
+            continue;
+        };
+        let doc = Document::parse(bytes, &part)?;
+        kept.extend(
+            doc.root
+                .elems()
+                .filter_map(|e| e.attr(b"name"))
+                .map(|n| format!("document property {:?}", unescape(n))),
+        );
+    }
+    // Relative links need it, but it can be a local path.
+    if let Some(bytes) = pkg.get_part(PART_APP) {
+        let doc = Document::parse(bytes, PART_APP)?;
+        let base = doc.root.elems().find(|e| e.local() == b"HyperlinkBase");
+        kept.extend(base.map(|e| format!("base address of links {:?}", e.text())));
+    }
+    let embedded = pkg
+        .parts()
+        .filter(|(name, _)| name.contains("/embeddings/"));
+    kept.extend(embedded.map(|(name, _)| format!("embedded file {name}")));
+    Ok(kept)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::check::check_package;
-    use crate::ns::PART_DOCUMENT;
+    use crate::ns::{PART_DOCUMENT_RELS, PART_SETTINGS};
+
+    const PART_SETTINGS_RELS: &str = "word/_rels/settings.xml.rels";
 
     const W_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
@@ -890,18 +999,5 @@ mod tests {
         assert_eq!(r, SanitizeReport::default());
         let after: Vec<(String, Vec<u8>)> = p.parts().map(|(n, b)| (n.into(), b.into())).collect();
         assert_eq!(before, after);
-    }
-
-    #[test]
-    fn resolve_target_handles_relative_paths() {
-        assert_eq!(resolve_target("word", "comments.xml"), "word/comments.xml");
-        assert_eq!(
-            resolve_target("word", "../customXml/item1.xml"),
-            "customXml/item1.xml"
-        );
-        assert_eq!(
-            resolve_target("word", "/word/people.xml"),
-            "word/people.xml"
-        );
     }
 }

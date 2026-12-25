@@ -8,7 +8,22 @@ versioning: [SemVer](https://semver.org/).
 Changes since the v0.1.0 release tag. The machine contract, `pipeline`
 and the new primitives are new features, so the next tag is `v0.2.0`.
 
+### Fixed
+- Python: `NotesKind` has the name that the README always gave it. `PyNotesKind` still works.
+
+### Changed
+- Converted notes get the styles for their new kind ("endnote text", "endnote reference" and
+  so on) if the document has them, as Word does it. So far they kept those of the old kind.
+
 ### Added
+- `crisp-translate --previous` keeps words that someone made bold, italic, underlined,
+  struck through, highlighted or colored in the translation, as long as the formatting of the
+  source paragraph is the same as before (core `Emphasis`, `Story::set_emphasis`).
+- `crisp-translate --previous` also keeps links that someone added, removed, moved or led to
+  another page (core `Links`, `Story::links`, `Story::set_links`).
+- **`notes-kind --merge`** (core `merge_notes_kind`, also in pipelines and Python):
+  converts documents that have footnotes and endnotes. The notes get new ids and keep
+  their formatting, links and images.
 - **`Story`** (core): replace the text of the paragraphs in a part of the
   package and keep everything else in place, given links between words.
   `estimate_links` and `word_ranges` (align) supply such links without a model.
@@ -20,6 +35,12 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
 - `crisp-translate` also translates the text in charts and SmartArt
   (`Story::drawing_parts` in core), the workbooks behind charts (`update_chart_data`),
   the descriptions of images and tables, and the hints in content controls.
+- `crisp-translate --previous SOURCE TRANSLATION` translates a new version of a
+  document. Unchanged paragraphs keep their translation with all corrections and are
+  not sent to the provider. Those with small changes are sent with their earlier
+  version and its translation (`translate_changed_text` in llm), so that the model can
+  keep the words. `matching_parts` and `Story::paragraph_ids` (core) help to
+  compare two versions.
 - `crisp-translate` also translates comments. `--skip-comments` leaves them out.
 - `crisp-translate` updates the data that content controls show
   (`update_bound_text` in core). Word otherwise put the old title back onto a cover
@@ -115,6 +136,24 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
   for PR wheels.
 
 ### Fixed
+- `sanitize` works on all parts: headers, footers, building blocks, and comments under
+  unusual names. It removes the lists of editing sessions, the preview picture and the
+  data source of a form letter with its local path, too.
+- `sanitize --metadata` names what stays and may say something about people: document
+  properties of other programs, the base address of links, embedded files.
+- `clean`, `normalize-quotes` and `typography` include headers and footers.
+- `check` accepts absolute targets with `..`.
+- `notes-kind` said "converted" for a document with footnotes and endnotes, though it
+  left it as it was. It now says so, and `references_converted` counts what was done.
+- After a conversion of notes, `word/settings.xml` no longer lists separators of the
+  part that is gone.
+- `convert_notes_kind` keeps styles, relationships, customized separators and Strict
+  OOXML, and converts documents of Word that have an empty part of the other kind.
+- `replace_paragraph_texts` and `replace_paragraph_runs` leave unchanged paragraphs as
+  they are, byte for byte. A paragraph with links, images, fields or a note in the
+  middle is refused instead of losing them; `Story` can change those.
+- `crisp-translate` wrote a `.docm` or template under the name `.docx` if told so, which
+  Word does not open. It now asks for the right name before it translates.
 - Documents whose main text is not `word/document.xml` but, for example,
   `word/document2.xml`, as some versions of Word write it, or in another folder could
   not be opened.
@@ -122,6 +161,8 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
   write them, counted as empty.
 - Elements nested thousands of levels deep, as in files made for attacks, could crash
   the program. More than 500 levels are an error now.
+- A field with a number directly behind a word, such as "Page1", had the number twice
+  in the translation.
 - New properties of a run, such as the direction or the language, stood after effects
   such as `w14:shadow`, where the schema does not allow them.
 - A recorded change of formatting got the same id twice if the translation needs it

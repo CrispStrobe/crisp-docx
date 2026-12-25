@@ -439,12 +439,25 @@ pub fn build_translation_prompt(
     if !terms.is_empty() {
         terms.push('\n');
     }
+    // With this wording a 4B model kept nearly all corrections in the earlier
+    // translation; without the example it kept none.
+    let earlier = opts
+        .earlier
+        .as_ref()
+        .map_or(String::new(), |(old, checked)| {
+            format!(
+                "An earlier version of the text, <old>, has a translation that was checked by a \
+             person, <checked>. Repeat <checked> word for word wherever the text is the same as \
+             in <old>, and change only what is different.\n\n\
+             <old>{old}</old>\n<checked>{checked}</checked>\n\n"
+            )
+        });
     // Without the marks, small models take a single word for a part of the request
     // and ask for the text.
     format!(
         "Translate the text between <text> and </text> from {src_name} to {tgt_name}. {clause} \
          It may be a single word, a heading or part of a sentence. Return ONLY the translation, \
-         without the tags and without comments.\n\n{terms}<text>{text}</text>"
+         without the tags and without comments.\n\n{terms}{earlier}<text>{text}</text>"
     )
 }
 
@@ -481,6 +494,10 @@ pub struct TranslateOptions {
     /// Terms with a fixed translation. NMT backends use them only for a text that
     /// is a term as a whole.
     pub glossary: Glossary,
+    /// An earlier version of the text that is similar to it, and its translation.
+    /// The model is asked to keep the words of this translation where the text has
+    /// not changed. NMT backends ignore this.
+    pub earlier: Option<(String, String)>,
 }
 
 impl Default for TranslateOptions {
@@ -488,6 +505,7 @@ impl Default for TranslateOptions {
         Self {
             prompt_style: PromptStyle::default(),
             glossary: Glossary::default(),
+            earlier: None,
             temperature: 0.3,
             max_tokens: 4000,
             retries: 6,

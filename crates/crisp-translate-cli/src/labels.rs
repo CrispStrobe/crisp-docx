@@ -27,6 +27,12 @@ pub fn words(text: &str) -> Option<&str> {
     split(text).map(|(words, _)| words)
 }
 
+/// The number of a label, also if a tab or a caption follows it.
+pub fn number(text: &str) -> Option<&str> {
+    let label = split(text.trim().split('\t').next()?).or_else(|| caption(text))?;
+    Some(label.1)
+}
+
 /// The translation of `text` after that of another label with the same words.
 /// `None` if the number is not in it exactly once, as in "Erster Weltkrieg".
 pub fn follow(text: &str, other: &str, translation: &str) -> Option<String> {
