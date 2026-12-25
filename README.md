@@ -316,7 +316,9 @@ cargo build --release -p crisp-translate-cli --features full
 
 What is not text is kept with and without that flag: hyperlinks, images, footnote, endnote and comment marks, formulas, fields such as page references, page breaks, bookmarks, content controls, tabs and tracked changes move to the matching place in the translation. Without the flag that place is an estimate from names, numbers, sentence ends and word counts, so a link or note mark can sit a few words off, and each paragraph is formatted evenly. If the translation has no counterpart for a field, the field keeps its old text. Paragraphs without words are not sent to the model. Numbers alone, as in table cells, are converted without it: `1,234.5` becomes `1.234,5` in German. A cell with a section number such as `1.2` becomes `1,2`, too.
 
-The main text, tables, text boxes, footnotes, endnotes, headers and footers are translated; `--skip-notes` leaves out the notes. Comments stay in the source language.
+The main text, tables, text boxes, footnotes, endnotes, headers, footers, charts and SmartArt are translated; `--skip-notes` leaves out the notes. Comments, text in images and the descriptions of images stay in the source language.
+
+The names of series and categories in a chart are copies of cells in a workbook inside the document. The workbook stays as it is, so the names go back to the source language when someone edits the data of the chart in Word. If the title of a cover page comes from the properties of the file, these get the translation, too; Word would otherwise put the old title back.
 
 `--align-model` takes two kinds of GGUF. A word aligner made from `awesome-align-with-co` places formatting best; [download it ready to use](https://huggingface.co/cstr/awesome-align-co-GGUF) or [convert it yourself](https://github.com/CrispStrobe/CrispEmbed/blob/main/docs/word-alignment.md). General multilingual encoders such as the MiniLM above work without conversion. `granite-embedding-97m-multilingual-r2` works too, but placed formatting slightly worse than MiniLM in our test. Decoder models do not work here.
 

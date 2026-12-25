@@ -16,9 +16,14 @@
 //!
 //! Paragraphs in text boxes count as paragraphs of their own, before the one
 //! that contains the box. Paragraphs without a translation are not touched.
+//!
+//! Charts and SmartArt are stories, too ([`Story::drawing_parts`]). Their
+//! paragraphs, and the names of series and categories, only get the new text.
 
+use std::collections::HashSet;
 use std::ops::Range;
 
+use crate::drawing;
 use crate::error::{Error, Result};
 use crate::ns::{PART_DOCUMENT, PART_DOCUMENT_RELS};
 use crate::package::Package;
@@ -132,23 +137,28 @@ impl Story {
         };
         let rels = Document::parse(rels, PART_DOCUMENT_RELS)?;
         for kind in ["footnotes", "endnotes", "header", "footer"] {
-            let mut parts: Vec<String> = Vec::new();
-            for rel in rels.root.elems() {
-                let attr = |name: &[u8]| unescape(rel.attr(name).unwrap_or_default());
-                if attr(b"Type").rsplit('/').next() != Some(kind) {
-                    continue;
-                }
-                let target = attr(b"Target");
-                let part = match target.strip_prefix('/') {
-                    Some(absolute) => absolute.to_string(),
-                    None => format!("word/{}", target.trim_start_matches("./")),
-                };
-                if pkg.get_part(&part).is_some() && !parts.contains(&part) {
-                    parts.push(part);
-                }
+            out.extend(related(pkg, &rels, PART_DOCUMENT, &[kind]));
+        }
+        Ok(out)
+    }
+
+    /// The charts and SmartArt graphics of a part of [`Story::parts`], with the
+    /// shapes that are drawn onto charts.
+    pub fn drawing_parts(pkg: &Package, part: &str) -> Result<Vec<String>> {
+        const KINDS: [&str; 4] = ["chart", "chartEx", "diagramData", "diagramDrawing"];
+        let related = |part: &str, kinds: &[&str]| -> Result<Vec<String>> {
+            let (folder, file) = part.rsplit_once('/').unwrap_or(("", part));
+            let name = format!("{folder}/_rels/{file}.rels");
+            match pkg.get_part(&name) {
+                Some(rels) => Ok(related(pkg, &Document::parse(rels, &name)?, part, kinds)),
+                None => Ok(Vec::new()),
             }
-            parts.sort();
-            out.extend(parts);
+        };
+        let mut out = Vec::new();
+        for drawing in related(part, &KINDS)? {
+            let shapes = related(&drawing, &["chartUserShapes"])?;
+            out.push(drawing);
+            out.extend(shapes);
         }
         Ok(out)
     }
@@ -161,6 +171,14 @@ impl Story {
     /// Whether these are the footnotes or the endnotes.
     pub fn is_notes(&self) -> bool {
         matches!(self.doc.root.local(), b"footnotes" | b"endnotes")
+    }
+
+    /// Whether this is a chart or a SmartArt graphic.
+    fn is_drawing(&self) -> bool {
+        matches!(
+            self.doc.root.local(),
+            b"chartSpace" | b"dataModel" | b"drawing" | b"userShapes"
+        )
     }
 
     /// Parse a part of the package.
@@ -179,6 +197,10 @@ impl Story {
     /// breaks. Paragraphs without text are empty strings.
     pub fn texts(&self) -> Vec<String> {
         let mut out = Vec::new();
+        if self.is_drawing() {
+            drawing::each_text(&mut self.doc.root.clone(), &mut |_, text| out.push(text));
+            return out;
+        }
         each_paragraph(&self.doc.root, &mut |p| out.push(Paragraph::parse(p).text));
         out
     }
@@ -187,6 +209,17 @@ impl Story {
     /// are those of [`Story::texts`].
     pub fn translate(&mut self, translations: &[Option<Translation>]) -> Result<()> {
         let mut index = 0;
+        if self.is_drawing() {
+            drawing::each_text(&mut self.doc.root, &mut |e, source| {
+                if let Some(Some(translation)) = translations.get(index) {
+                    let text = source.trim();
+                    if !text.is_empty() {
+                        drawing::set_text(e, &source.replacen(text, translation.text.trim(), 1));
+                    }
+                }
+                index += 1;
+            });
+        }
         each_paragraph_mut(&mut self.doc.root, &mut |p| {
             if let Some(Some(translation)) = translations.get(index) {
                 let source = Paragraph::parse(p);
@@ -198,6 +231,7 @@ impl Story {
         });
         // Also makes sure that the result is well-formed.
         self.doc = Document::parse(&self.doc.to_bytes(), &self.part)?;
+        number_format_changes(&mut self.doc.root);
         Ok(())
     }
 
@@ -205,6 +239,64 @@ impl Story {
     pub fn save(&self, pkg: &mut Package) {
         pkg.set_part(&self.part, self.doc.to_bytes());
     }
+}
+
+/// Runs with the formatting of the same source run have copies of its recorded
+/// change of formatting. Give the copies ids of their own.
+fn number_format_changes(root: &mut Elem) {
+    fn id(e: &Elem) -> Option<i32> {
+        unescape(e.attr(b"w:id")?).parse().ok()
+    }
+    fn highest(e: &Elem) -> i32 {
+        let below = e.elems().map(highest).max().unwrap_or(0);
+        id(e).unwrap_or(0).max(below)
+    }
+    fn number(e: &mut Elem, seen: &mut HashSet<i32>, next: &mut i32) {
+        if e.name == b"w:rPrChange" && id(e).is_some_and(|id| !seen.insert(id)) {
+            if let Some(new) = next.checked_add(1) {
+                *next = new;
+                e.set_attr(b"w:id", &new.to_string());
+            }
+        }
+        for child in &mut e.children {
+            if let Node::Elem(child) = child {
+                number(child, seen, next);
+            }
+        }
+    }
+    let mut next = highest(root);
+    number(root, &mut HashSet::new(), &mut next);
+}
+
+/// The parts that `rels`, the relationships of `part`, name for one of `kinds`.
+fn related(pkg: &Package, rels: &Document, part: &str, kinds: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for rel in rels.root.elems() {
+        let attr = |name: &[u8]| unescape(rel.attr(name).unwrap_or_default());
+        let kind = attr(b"Type");
+        if !kinds.contains(&kind.rsplit('/').next().unwrap_or_default()) {
+            continue;
+        }
+        let target = attr(b"Target");
+        let mut path: Vec<&str> = match target.strip_prefix('/') {
+            Some(_) => Vec::new(),
+            None => part.split('/').rev().skip(1).collect::<Vec<_>>(),
+        };
+        path.reverse();
+        for step in target.split('/') {
+            match step {
+                "" | "." => {}
+                ".." => drop(path.pop()),
+                step => path.push(step),
+            }
+        }
+        let target = path.join("/");
+        if pkg.get_part(&target).is_some() && !out.contains(&target) {
+            out.push(target);
+        }
+    }
+    out.sort();
+    out
 }
 
 /// Visit the paragraphs, those in text boxes before the one around them.
@@ -1531,6 +1623,99 @@ mod tests {
 
     /// Whatever the links say: the text is there once, every anchor and span is
     /// there once, and fields begin before they end.
+    #[test]
+    fn copies_of_a_format_change_get_ids_of_their_own() {
+        let xml = "<w:p><w:ins w:id=\"9\"/><w:rPrChange w:id=\"4\"/><w:rPrChange w:id=\"4\"/>\
+            <w:r><w:rPrChange w:id=\"4\"/></w:r><w:rPrChange w:id=\"5\"/><w:x w:id=\"no\"/></w:p>";
+        let mut doc = Document::parse(xml.as_bytes(), "x").unwrap();
+        number_format_changes(&mut doc.root);
+        let out = String::from_utf8(doc.to_bytes()).unwrap();
+        let ids: Vec<&str> = out.split("w:id=\"").skip(1).collect();
+        let ids: Vec<&str> = ids.iter().map(|i| i.split('"').next().unwrap()).collect();
+        assert_eq!(ids, ["9", "4", "10", "11", "5", "no"]);
+    }
+
+    #[test]
+    fn deep_nesting_does_not_overflow_the_stack() {
+        let package = |tables: usize| {
+            let (open, close) = ("<w:tbl><w:tr><w:tc>", "</w:tc></w:tr></w:tbl>");
+            let (open, close) = (open.repeat(tables), close.repeat(tables));
+            let p = "<w:p><w:r><w:t>Text</w:t></w:r></w:p>";
+            let xml = format!("<w:document><w:body>{open}{p}{close}</w:body></w:document>");
+            let mut pkg = Package::new();
+            pkg.set_part(PART_DOCUMENT, xml.into_bytes());
+            pkg
+        };
+        let translate = move || {
+            let mut pkg = package(160);
+            let before = pkg.clone();
+            let mut story = Story::open(&pkg, PART_DOCUMENT).unwrap();
+            assert_eq!(story.texts(), ["Text"]);
+            let new = Translation {
+                text: "Neu".into(),
+                words: WordLinks::default(),
+                run_formatting: false,
+            };
+            story.translate(&[Some(new)]).unwrap();
+            story.save(&mut pkg);
+            crate::update_bound_text(&mut pkg, &before).unwrap();
+            crate::set_language(&mut pkg, None, "ar-SA", &[]).unwrap();
+            crate::set_direction(&mut pkg, true).unwrap();
+            let error = Story::open(&package(5000), PART_DOCUMENT).unwrap_err();
+            assert!(error.to_string().contains("nested"), "{error}");
+        };
+        // The stack of the main thread on Windows.
+        let thread = std::thread::Builder::new().stack_size(1024 * 1024);
+        thread.spawn(translate).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn charts_and_the_shapes_on_them() {
+        let rel = |kind: &str, target: &str| {
+            format!(r#"<Relationship Id="r" Type="http://x/{kind}" Target="{target}"/>"#)
+        };
+        let rels = |inner: String| format!("<Relationships>{inner}</Relationships>").into_bytes();
+        let mut pkg = Package::new();
+        pkg.set_part("word/document.xml", b"<w:document/>".to_vec());
+        let all = rel("chart", "charts/chart1.xml")
+            + &rel("diagramData", "/word/diagrams/data1.xml")
+            + &rel("chart", "charts/missing.xml")
+            + &rel("image", "charts/chart1.xml");
+        pkg.set_part(PART_DOCUMENT_RELS, rels(all));
+        pkg.set_part(
+            "word/charts/_rels/chart1.xml.rels",
+            rels(rel("chartUserShapes", "../drawings/drawing1.xml")),
+        );
+        let chart = b"<c:chartSpace><c:tx><c:v> North </c:v></c:tx></c:chartSpace>".to_vec();
+        for part in [
+            "charts/chart1.xml",
+            "drawings/drawing1.xml",
+            "diagrams/data1.xml",
+        ] {
+            pkg.set_part(format!("word/{part}"), chart.clone());
+        }
+        let parts = Story::drawing_parts(&pkg, PART_DOCUMENT).unwrap();
+        assert_eq!(
+            parts,
+            [
+                "word/charts/chart1.xml",
+                "word/drawings/drawing1.xml",
+                "word/diagrams/data1.xml"
+            ]
+        );
+        let mut story = Story::open(&pkg, &parts[0]).unwrap();
+        assert_eq!(story.texts(), [" North "]);
+        let new = Translation {
+            text: "Norden".into(),
+            words: WordLinks::default(),
+            run_formatting: false,
+        };
+        story.translate(&[None]).unwrap();
+        assert_eq!(story.doc.to_bytes(), chart);
+        story.translate(&[Some(new)]).unwrap();
+        assert_eq!(story.texts(), [" Norden "]);
+    }
+
     #[test]
     fn nothing_is_lost_for_random_paragraphs() {
         struct Random(u64);

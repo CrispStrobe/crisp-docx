@@ -78,7 +78,9 @@ impl Package {
                 reason: "missing [Content_Types].xml".into(),
             });
         }
-        Ok(Self { entries, source })
+        let mut pkg = Self { entries, source };
+        crate::usual_form::use_usual_form(&mut pkg);
+        Ok(pkg)
     }
 
     /// Write the package back out to disk as a `.docx` zip.

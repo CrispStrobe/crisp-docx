@@ -17,6 +17,13 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
   until all is done. An output folder that cannot be written to is noticed before
   the first request.
 - `crisp-translate` also translates footnotes, endnotes, headers and footers.
+- `crisp-translate` also translates the text in charts and SmartArt
+  (`Story::drawing_parts` in core).
+- `crisp-translate` updates the data that content controls show
+  (`update_bound_text` in core). Word otherwise put the old title back onto a cover
+  page when it opened the translation. A title in the file properties that is also
+  in the text is translated (`translate_title`).
+- `crisp-translate` warns if it finds no text in a document.
 - `crisp-translate --glossary FILE` fixes the translation of terms; `Glossary` and
   `TranslateOptions::glossary` (llm) do so for other programs. If the glossary
   changes, a continued run translates only the paragraphs with changed terms again.
@@ -106,6 +113,14 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
   for PR wheels.
 
 ### Fixed
+- Documents whose main text is not `word/document.xml` but, for example,
+  `word/document2.xml`, as some versions of Word write it, could not be opened.
+- Documents with another prefix than `w:` for the elements of Word, as some XML tools
+  write them, counted as empty.
+- Elements nested thousands of levels deep, as in files made for attacks, could crash
+  the program. More than 500 levels are an error now.
+- A recorded change of formatting got the same id twice if the translation needs it
+  for two runs.
 - **A rate limit or a busy server left paragraphs untranslated.** Such requests
   are now retried, for as long as `Retry-After` says or 1, 2, 4 … seconds.
 - **Tables of contents lost their tabs in the translation**, because models turn

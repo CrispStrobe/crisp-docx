@@ -212,7 +212,17 @@ async fn main() -> Result<ExitCode> {
     // Name of each paragraph for messages: "12", "footnotes.xml 3".
     let mut names: Vec<String> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
-    for part in Story::parts(&pkg).context("reading the parts of the document")? {
+    let mut parts = Story::parts(&pkg).context("reading the parts of the document")?;
+    let mut drawings: Vec<String> = Vec::new();
+    for part in &parts {
+        let of_part = Story::drawing_parts(&pkg, part)
+            .with_context(|| format!("reading the charts of {part}"))?;
+        drawings.extend(of_part.into_iter().filter(|p| !parts.contains(p)));
+    }
+    drawings.sort();
+    drawings.dedup();
+    parts.extend(drawings);
+    for part in parts {
         let story =
             Story::open(&pkg, &part).with_context(|| format!("reading paragraphs from {part}"))?;
         if cli.skip_notes && story.is_notes() {
@@ -239,6 +249,10 @@ async fn main() -> Result<ExitCode> {
             println!("[{name}] {t}");
         }
         return Ok(ExitCode::SUCCESS);
+    }
+
+    if paragraphs.iter().all(|text| text.trim().is_empty()) {
+        eprintln!("warning: found no text in {}", cli.input.display());
     }
 
     // ── Step 2: build the LLM translator ──────────────────────────────
@@ -447,6 +461,7 @@ async fn main() -> Result<ExitCode> {
     }
 
     // ── Step 4: write back ────────────────────────────────────────────
+    let before = pkg.clone();
     let mut rest = translations.as_slice();
     for story in &mut stories {
         let (own, others) = rest.split_at(story.texts().len());
@@ -459,6 +474,11 @@ async fn main() -> Result<ExitCode> {
             .with_context(|| format!("writing the translation into {}", story.part()))?;
         story.save(&mut pkg);
     }
+    crisp_docx_core::update_bound_text(&mut pkg, &before)
+        .context("updating the data of content controls")?;
+    // Only if the title is a text of the document: nothing else goes to a provider.
+    crisp_docx_core::translate_title(&mut pkg, |title| pieces::replace(title, known).ok())
+        .context("translating the title in the file properties")?;
     match target_locale {
         Some(to) => {
             let from = source_locale;
