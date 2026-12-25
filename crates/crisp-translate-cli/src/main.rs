@@ -351,6 +351,7 @@ async fn main() -> Result<ExitCode> {
             errors.extend(more);
         }
     }
+    agree_on_labels(&texts, &mut progress)?;
     let known = |piece: &str| match numbers.get(piece) {
         Some(number) => Some(number.as_str()),
         None => progress.get(piece),
@@ -525,6 +526,36 @@ fn follow_labels(texts: &[&str], progress: &mut Progress) -> Result<()> {
             if let Some(translation) = labels::follow(text, leader, translation) {
                 progress.add(text, translation)?;
             }
+        }
+    }
+    Ok(())
+}
+
+/// Change the labels in `progress` that differ from most others with the same words.
+fn agree_on_labels(texts: &[&str], progress: &mut Progress) -> Result<()> {
+    let mut groups: HashMap<&str, Vec<&str>> = HashMap::new();
+    for &text in texts {
+        if let (Some(words), true) = (labels::words(text), progress.get(text).is_some()) {
+            groups.entry(words).or_default().push(text);
+        }
+    }
+    for group in groups.values() {
+        let translated: Vec<(&str, &str)> = group
+            .iter()
+            .filter_map(|&text| Some((text, progress.get(text)?)))
+            .collect();
+        let Some((leader, translation)) = labels::leader(&translated) else {
+            continue;
+        };
+        let changed: Vec<(&str, String)> = translated
+            .iter()
+            .filter_map(|&(text, old)| {
+                let new = labels::follow(text, leader, translation)?;
+                (new != old).then_some((text, new))
+            })
+            .collect();
+        for (text, new) in changed {
+            progress.add(text, new)?;
         }
     }
     Ok(())

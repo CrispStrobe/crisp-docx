@@ -117,7 +117,8 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
   converted without a model if the formats of both languages are known. Dates and
   whatever else is no plain number stay as they are.
 - Labels that differ only in their number, such as "Figure 1.2" and "Figure 1.3",
-  get the same word. A model called one of them "Abbildung" and the next "Bild".
+  get the same word and the same kind of number. A model called one of them
+  "Abbildung" and the next "Bild", or wrote "Abbildung 0,1" next to "Abbildung 1.1".
 - **Caption numbers were doubled**, "1.1.11" instead of "1.1", if chapter and number
   are fields of their own. Numbers written with a comma now work, too.
 - Paragraphs that are only a web address are no longer sent to the model, which

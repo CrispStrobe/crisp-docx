@@ -48,6 +48,19 @@ pub fn follow(text: &str, other: &str, translation: &str) -> Option<String> {
         .then(|| format!("{before}{number}{after}"))
 }
 
+/// Of labels with the same words and their translations, one that more than half of
+/// them agree with. The others should follow it: "Abbildung 0,1" next to
+/// "Abbildung 1.1" has the wrong number, "Bild 1.2" another word.
+pub fn leader<'a>(labels: &[(&'a str, &'a str)]) -> Option<(&'a str, &'a str)> {
+    let agrees = |leader: &(&str, &str), (text, translation): &(&str, &str)| {
+        follow(text, leader.0, leader.1).as_deref() == Some(*translation)
+    };
+    let is_common = |leader: &&(&'a str, &'a str)| {
+        2 * labels.iter().filter(|label| agrees(leader, label)).count() > labels.len()
+    };
+    labels.iter().find(is_common).copied()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,6 +80,25 @@ mod tests {
         ] {
             assert_eq!(words(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn the_majority_leads() {
+        let odd = ("Figure 0.1", "Abbildung 0,1");
+        let (one, two) = (
+            ("Figure 1.1", "Abbildung 1.1"),
+            ("Figure 1.2", "Abbildung 1.2"),
+        );
+        assert_eq!(leader(&[odd, one, two]), Some(one));
+        assert_eq!(leader(&[odd, one]), None);
+        assert_eq!(leader(&[odd]), None);
+        let wars = [
+            ("World War 1", "Erster Weltkrieg"),
+            ("World War 2", "Zweiter Weltkrieg"),
+        ];
+        assert_eq!(leader(&wars), None);
+        let prices = [("Total 1.5", "Gesamt 1,5"), ("Total 2.5", "Gesamt 2,5")];
+        assert_eq!(leader(&prices), None);
     }
 
     #[test]
