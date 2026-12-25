@@ -28,8 +28,10 @@ pub mod xml_tree;
 
 mod blueprint;
 mod bound_text;
+mod chart_data;
 mod check;
 mod clean_runs;
+mod description;
 mod direction;
 mod drawing;
 mod footnote_format;
@@ -56,6 +58,7 @@ mod usual_form;
 
 pub use blueprint::{analyze_blueprint, BlueprintSchema, SectionInfo};
 pub use bound_text::{translate_title, update_bound_text};
+pub use chart_data::update_chart_data;
 pub use check::{check_package, CheckFinding, CheckReport};
 pub use clean_runs::clean_runs;
 pub use direction::{is_right_to_left, set_direction};

@@ -234,9 +234,10 @@ a warning names the paragraph. A failed paragraph
 keeps its source text. After five failures in a row that are not about the text itself,
 the rest is not tried.
 
-A warning also names paragraphs whose numbers of three or more digits differ from the
-source, e.g. "lacks 500". Check these: a converted unit is flagged like a mistake,
-and a wrong number below 100 is not noticed.
+A warning also names paragraphs whose numbers differ from the source, e.g. "lacks 500".
+Check these: a converted unit is flagged like a mistake. Numbers of two digits count
+only if another one takes their place, since "12" may become "twelve". Single digits
+are not compared.
 
 Finished translations are saved in `out.docx.progress.jsonl` during the run. If the
 run is interrupted or incomplete, run the same command again, also with another
@@ -268,7 +269,8 @@ not. A text that is nothing but a term is translated without the model, also wit
 offline NMT model, which cannot use the glossary for more.
 
 `--skip-notes` leaves footnotes and endnotes in the source language, for example if they
-are mostly references.
+are mostly references. `--skip-comments` does the same for comments, which are then not
+sent to the provider.
 
 Exit codes: 0 done, 1 error and no output (also if nothing could
 be translated), 2 wrong arguments, 3 output written but some paragraphs are not
@@ -316,9 +318,9 @@ cargo build --release -p crisp-translate-cli --features full
 
 What is not text is kept with and without that flag: hyperlinks, images, footnote, endnote and comment marks, formulas, fields such as page references, page breaks, bookmarks, content controls, tabs and tracked changes move to the matching place in the translation. Without the flag that place is an estimate from names, numbers, sentence ends and word counts, so a link or note mark can sit a few words off, and each paragraph is formatted evenly. If the translation has no counterpart for a field, the field keeps its old text. Paragraphs without words are not sent to the model. Numbers alone, as in table cells, are converted without it: `1,234.5` becomes `1.234,5` in German. A cell with a section number such as `1.2` becomes `1,2`, too.
 
-The main text, tables, text boxes, footnotes, endnotes, headers, footers, charts and SmartArt are translated; `--skip-notes` leaves out the notes. Comments, text in images and the descriptions of images stay in the source language.
+The main text, tables, text boxes, footnotes, endnotes, headers, footers, comments, charts, SmartArt and the descriptions of images and tables are translated. `--skip-notes` leaves out the notes and `--skip-comments` the comments. Text in images stays as it is.
 
-The names of series and categories in a chart are copies of cells in a workbook inside the document. The workbook stays as it is, so the names go back to the source language when someone edits the data of the chart in Word. If the title of a cover page comes from the properties of the file, these get the translation, too; Word would otherwise put the old title back.
+The names of series and categories in a chart are translated in the workbook behind it, too, so that they stay when someone edits the data. A workbook with formulas that contain texts or names of columns, with pivot tables or in another format than `.xlsx` stays in the source language. If the title of a cover page comes from the properties of the file, these get the translation, too; Word would otherwise put the old title back.
 
 `--align-model` takes two kinds of GGUF. A word aligner made from `awesome-align-with-co` places formatting best; [download it ready to use](https://huggingface.co/cstr/awesome-align-co-GGUF) or [convert it yourself](https://github.com/CrispStrobe/CrispEmbed/blob/main/docs/word-alignment.md). General multilingual encoders such as the MiniLM above work without conversion. `granite-embedding-97m-multilingual-r2` works too, but placed formatting slightly worse than MiniLM in our test. Decoder models do not work here.
 

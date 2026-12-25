@@ -209,11 +209,47 @@ impl Number<'_> {
     }
 }
 
+/// The numbers that a translation lost and those that it has instead or in addition.
+/// Numbers of two digits count only if there are both, as if 12 became 21: alone,
+/// they may just have become words.
+pub fn changed<'a>(source: &'a str, translation: &'a str) -> (Vec<&'a str>, Vec<&'a str>) {
+    let mut lost = missing(source, translation);
+    let mut new = missing(translation, source);
+    let small = (
+        missing_small(source, translation),
+        missing_small(translation, source),
+    );
+    if !small.0.is_empty() && !small.1.is_empty() {
+        lost.extend(small.0);
+        new.extend(small.1);
+    }
+    (lost, new)
+}
+
+fn missing_small<'a>(text: &'a str, other: &str) -> Vec<&'a str> {
+    let others = numbers(other);
+    let has = |digits: &str| {
+        // Also as the end of a year.
+        let is_end = |n: &Number| n.digits.ends_with(digits);
+        others
+            .iter()
+            .any(|n| is_end(n) || n.parts.iter().any(|part| part == digits))
+    };
+    let mut out: Vec<&str> = Vec::new();
+    for n in numbers(text) {
+        let is_small = n.text.chars().count() == 2 && n.digits.len() == 2 && !n.in_name;
+        if is_small && !has(&n.digits) && !out.contains(&n.text) {
+            out.push(n.text);
+        }
+    }
+    out
+}
+
 /// The numbers of `text` with three or more digits that `other`, its translation or
 /// source, does not have. Smaller ones often become words, "12" to "zwölf". Other
 /// ways to write a number count as the same: "1,234.5" and "1.234,5", "25,000" and
 /// "25 Tausend", "2024" and "٢٠٢٤".
-pub fn missing<'a>(text: &'a str, other: &str) -> Vec<&'a str> {
+fn missing<'a>(text: &'a str, other: &str) -> Vec<&'a str> {
     let others = numbers(other);
     let has = |digits: &String| {
         others
@@ -348,6 +384,31 @@ mod tests {
         check("de-DE", "en-US", "24.12.", "24.12.");
         check("fr-FR", "en-US", "2010 2011 200", "2010 2011 200");
         check("fr-FR", "en-US", "1,234 500", "1.234 500");
+    }
+
+    #[test]
+    fn numbers_of_two_digits_must_change_to_another() {
+        let none = (vec![], vec![]);
+        for (source, translation, expected) in [
+            ("all 12 bills", "alle 21 Gesetze", (vec!["12"], vec!["21"])),
+            ("all 12 bills", "alle zwölf Gesetze", none.clone()),
+            ("all twelve bills", "alle 12 Gesetze", none.clone()),
+            ("from 1981-87", "von 1981 bis 1987", none.clone()),
+            (
+                "on May 12, in 5 days",
+                "am 12.05., in 5 Tagen",
+                none.clone(),
+            ),
+            ("1 of 2", "3 von 4", none.clone()),
+            ("500 of 12", "50 von 12", (vec!["500"], vec![])),
+            (
+                "500 of 12",
+                "5.000 von 13",
+                (vec!["500", "12"], vec!["5.000", "13"]),
+            ),
+        ] {
+            assert_eq!(changed(source, translation), expected, "{source}");
+        }
     }
 
     #[test]

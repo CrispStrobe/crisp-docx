@@ -716,10 +716,14 @@ pub(crate) fn ordered_child<'a>(
         .children
         .iter()
         .position(|n| match n {
-            Node::Elem(e) => cx
-                .local(e)
-                .and_then(|l| order.iter().position(|o| o.as_bytes() == l))
-                .is_some_and(|r| r > rank),
+            Node::Elem(e) => match cx.local(e) {
+                Some(l) => {
+                    let other = order.iter().position(|o| o.as_bytes() == l);
+                    other.is_some_and(|r| r > rank)
+                }
+                // Extensions such as `w14:shadow` come after all others.
+                None => true,
+            },
             _ => false,
         })
         .unwrap_or(parent.children.len());
@@ -1727,6 +1731,21 @@ mod tests {
             text: t.into(),
             occurrence: 1,
         }
+    }
+
+    #[test]
+    fn new_properties_go_before_extensions() {
+        let xml = b"<w:rPr><w:b/><w14:shadow/><w:rPrChange/></w:rPr>";
+        let mut doc = Document::parse(xml, "x").unwrap();
+        let cx = Cx::new(&doc);
+        for name in ["rtl", "i"] {
+            ordered_child(&mut doc.root, &cx, name, RPR_ORDER);
+        }
+        let xml = String::from_utf8(doc.to_bytes()).unwrap();
+        assert!(
+            xml.contains("><w:b/><w:i/><w:rtl/><w14:shadow/><w:rPrChange/>"),
+            "{xml}"
+        );
     }
 
     #[test]

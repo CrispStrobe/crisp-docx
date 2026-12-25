@@ -6,7 +6,7 @@
 
 use std::borrow::Cow;
 
-use crate::ns::PART_DOCUMENT;
+use crate::ns::{PART_DOCUMENT, PART_DOCUMENT_RELS};
 use crate::package::Package;
 use crate::xml_tree::{unescape, Document, Elem, Node};
 
@@ -54,12 +54,24 @@ fn use_usual_name(pkg: &mut Package) {
     };
     let target = unescape(main.attr(b"Target").unwrap_or_default());
     let old = target.trim_start_matches("./").trim_start_matches('/');
-    // In another folder the links of the part would no longer be right.
-    let Some(file) = old.strip_prefix("word/").filter(|f| !f.contains('/')) else {
+    let (folder, file) = old.rsplit_once('/').unwrap_or(("", old));
+    let own_rels = format!("{folder}/_rels/{file}.rels");
+    let own_rels = own_rels.trim_start_matches('/');
+    let mut own = parse(own_rels);
+    if pkg.get_part(old).is_none() || (own.is_none() && pkg.get_part(own_rels).is_some()) {
         return;
-    };
-    if pkg.get_part(old).is_none() {
-        return;
+    }
+    // What the part links to stays where it is.
+    for e in own.iter_mut().flat_map(|own| elems_mut(&mut own.root)) {
+        let target = unescape(e.attr(b"Target").unwrap_or_default());
+        let is_outside = e.attr(b"TargetMode") == Some(b"External");
+        if folder != "word" && !is_outside && !target.starts_with(['/', '#']) {
+            let target = match folder {
+                "" => format!("/{target}"),
+                folder => format!("/{folder}/{target}"),
+            };
+            e.set_attr(b"Target", &target);
+        }
     }
     main.set_attr(b"Target", PART_DOCUMENT);
     let name = format!("/{old}");
@@ -68,8 +80,10 @@ fn use_usual_name(pkg: &mut Package) {
             e.set_attr(b"PartName", &format!("/{PART_DOCUMENT}"));
         }
     }
-    let own_rels = format!("word/_rels/{file}.rels");
-    pkg.rename_part(&own_rels, "word/_rels/document.xml.rels");
+    if let Some(own) = own {
+        pkg.rename_part(own_rels, PART_DOCUMENT_RELS);
+        pkg.set_part(PART_DOCUMENT_RELS, own.to_bytes());
+    }
     pkg.rename_part(old, PART_DOCUMENT);
     pkg.set_part(RELS, rels.to_bytes());
     pkg.set_part(CONTENT_TYPES, types.to_bytes());
@@ -177,14 +191,31 @@ mod tests {
     }
 
     #[test]
-    fn a_main_text_elsewhere_stays() {
+    fn a_main_text_in_another_folder() {
+        for (folder, prefix) in [("custom/", "/custom/"), ("", "/")] {
+            let rels = format!(
+                r#"<Relationships><Relationship Type="http://x/officeDocument" Target="{folder}main.xml"/></Relationships>"#
+            );
+            let own = r#"<Relationships><Relationship Type="http://x/footnotes" Target="notes.xml"/><Relationship Type="http://x/header" Target="/a.xml"/><Relationship Type="http://x/hyperlink" Target="b" TargetMode="External"/></Relationships>"#;
+            let pkg = parts(&[
+                (RELS, &rels),
+                (CONTENT_TYPES, "<Types/>"),
+                (&format!("{folder}main.xml"), "<w:document/>"),
+                (&format!("{folder}_rels/main.xml.rels"), own),
+                (&format!("{folder}notes.xml"), "<w:footnotes/>"),
+            ]);
+            assert_eq!(part(&pkg, PART_DOCUMENT), "<w:document/>");
+            let new = own.replace("notes.xml", &format!("{prefix}notes.xml"));
+            assert_eq!(part(&pkg, PART_DOCUMENT_RELS), new);
+            let notes = format!("{folder}notes.xml");
+            assert_eq!(crate::Story::parts(&pkg).unwrap(), [PART_DOCUMENT, &notes]);
+        }
+    }
+
+    #[test]
+    fn what_is_not_understood_stays() {
         let rels = r#"<Relationships><Relationship Type="http://x/officeDocument" Target="custom/main.xml"/></Relationships>"#;
-        let pkg = parts(&[
-            (RELS, rels),
-            (CONTENT_TYPES, "<Types/>"),
-            ("custom/main.xml", "<w:document/>"),
-        ]);
-        assert!(pkg.get_part(PART_DOCUMENT).is_none());
+        let pkg = parts(&[(RELS, rels), (CONTENT_TYPES, "<Types/>")]);
         assert_eq!(part(&pkg, RELS), rels);
     }
 

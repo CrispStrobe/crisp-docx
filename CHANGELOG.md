@@ -18,7 +18,9 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
   the first request.
 - `crisp-translate` also translates footnotes, endnotes, headers and footers.
 - `crisp-translate` also translates the text in charts and SmartArt
-  (`Story::drawing_parts` in core).
+  (`Story::drawing_parts` in core), the workbooks behind charts (`update_chart_data`),
+  the descriptions of images and tables, and the hints in content controls.
+- `crisp-translate` also translates comments. `--skip-comments` leaves them out.
 - `crisp-translate` updates the data that content controls show
   (`update_bound_text` in core). Word otherwise put the old title back onto a cover
   page when it opened the translation. A title in the file properties that is also
@@ -114,11 +116,14 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
 
 ### Fixed
 - Documents whose main text is not `word/document.xml` but, for example,
-  `word/document2.xml`, as some versions of Word write it, could not be opened.
+  `word/document2.xml`, as some versions of Word write it, or in another folder could
+  not be opened.
 - Documents with another prefix than `w:` for the elements of Word, as some XML tools
   write them, counted as empty.
 - Elements nested thousands of levels deep, as in files made for attacks, could crash
   the program. More than 500 levels are an error now.
+- New properties of a run, such as the direction or the language, stood after effects
+  such as `w14:shadow`, where the schema does not allow them.
 - A recorded change of formatting got the same id twice if the translation needs it
   for two runs.
 - **A rate limit or a busy server left paragraphs untranslated.** Such requests
@@ -138,8 +143,8 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
   Captions such as "Table 2: Costs" begin with the same word, too: a model wrote
   "Tableau 1" and "Table 2" in one French document.
 - `crisp-translate` warns if a translation lacks a number of its source or has another
-  one, and names the paragraph. Only numbers of three or more digits count, and
-  "1,234.5" and "1.234,5" are the same.
+  one, and names the paragraph. "1,234.5" and "1.234,5" are the same. Numbers of two
+  digits count only if another one takes their place, single digits do not.
 - **Caption numbers were doubled**, "1.1.11" instead of "1.1", if chapter and number
   are fields of their own. Numbers written with a comma now work, too.
 - Paragraphs that are only a web address are no longer sent to the model, which

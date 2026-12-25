@@ -76,6 +76,13 @@ pub fn is_right_to_left(tag: &str) -> bool {
 /// direction stay as they are, for they are not translated.
 pub fn set_direction(pkg: &mut Package, right_to_left: bool) -> Result<()> {
     for part in Story::parts(pkg)? {
+        for drawing in Story::drawing_parts(pkg, &part)? {
+            let bytes = pkg.get_part(&drawing).unwrap_or_default();
+            let mut doc = Document::parse(bytes, &drawing)?;
+            let cx = Cx::new(&doc);
+            Direction { right_to_left, cx }.drawing(&mut doc.root);
+            pkg.set_part(&drawing, doc.to_bytes());
+        }
         let Some(bytes) = pkg.get_part(&part) else {
             continue;
         };
@@ -100,6 +107,47 @@ struct Direction {
 }
 
 impl Direction {
+    /// The paragraphs in a chart or SmartArt.
+    fn drawing(&self, e: &mut Elem) {
+        if e.local() != b"p" {
+            for node in &mut e.children {
+                if let Node::Elem(child) = node {
+                    self.drawing(child);
+                }
+            }
+            return;
+        }
+        let texts = e.elems().flat_map(|r| r.elems());
+        let texts = texts.filter(|t| t.local() == b"t");
+        let text: Vec<char> = texts
+            .flat_map(|t| t.text().chars().collect::<Vec<_>>())
+            .collect();
+        if text.is_empty() || !self.concerns(&text) {
+            return;
+        }
+        let is_props = |n: &Node| matches!(n, Node::Elem(c) if c.local() == b"pPr");
+        if !e.children.iter().any(is_props) {
+            if !self.right_to_left {
+                return;
+            }
+            let name = match e.prefix() {
+                b"" => b"pPr".to_vec(),
+                prefix => [prefix, b":pPr"].concat(),
+            };
+            e.children.insert(0, Node::Elem(Elem::new(name)));
+        }
+        for node in &mut e.children {
+            if let Node::Elem(props) = node {
+                if props.local() == b"pPr" {
+                    match self.right_to_left {
+                        true => props.set_attr(b"rtl", "1"),
+                        false => props.remove_attr(b"rtl"),
+                    }
+                }
+            }
+        }
+    }
+
     fn visit(&self, e: &mut Elem) {
         let is = |e: &Elem, name: &str| self.cx.n(name) == e.name;
         if is(e, "pPrChange") || is(e, "tblPrChange") || is(e, "sectPrChange") {
@@ -468,5 +516,44 @@ mod tests {
         );
         assert_eq!(doc, want);
         assert!(!styles.contains("w:bidi"), "{styles}");
+    }
+
+    #[test]
+    fn paragraphs_in_charts() {
+        let rel = |kind: &str, target: &str| {
+            format!(
+                r#"<Relationships><Relationship Type="http://x/{kind}" Target="{target}"/></Relationships>"#
+            )
+        };
+        let set = |body: &str, right_to_left: bool| {
+            let mut pkg = Package::new();
+            let chart = format!("<c:chartSpace>{body}</c:chartSpace>");
+            for (part, xml) in [
+                (PART_DOCUMENT, "<w:document/>".to_string()),
+                (
+                    "word/_rels/document.xml.rels",
+                    rel("chart", "charts/chart1.xml"),
+                ),
+                ("word/charts/chart1.xml", chart),
+            ] {
+                pkg.set_part(part, xml.into_bytes());
+            }
+            set_direction(&mut pkg, right_to_left).unwrap();
+            let xml = pkg.get_part("word/charts/chart1.xml").unwrap().to_vec();
+            let xml = String::from_utf8(xml).unwrap();
+            xml.replace("<c:chartSpace>", "")
+                .replace("</c:chartSpace>", "")
+        };
+        let p = |props: &str, text: &str| format!("<a:p>{props}<a:r><a:t>{text}</a:t></a:r></a:p>");
+        let rtl = "<a:pPr rtl=\"1\"/>";
+        assert_eq!(set(&p("", "سلام"), true), p(rtl, "سلام"));
+        assert_eq!(set(&p("<a:pPr/>", "سلام"), true), p(rtl, "سلام"));
+        assert_eq!(set(&p("", "Peace"), true), p("", "Peace"));
+        assert_eq!(set(&p(rtl, "Peace"), false), p("<a:pPr/>", "Peace"));
+        assert_eq!(set(&p("", "Peace"), false), p("", "Peace"));
+        assert_eq!(
+            set("<a:p><a:endParaRPr/></a:p>", true),
+            "<a:p><a:endParaRPr/></a:p>"
+        );
     }
 }

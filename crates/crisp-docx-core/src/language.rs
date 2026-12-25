@@ -112,10 +112,12 @@ fn parse(pkg: &Package, part: &str) -> Result<Option<Document>> {
 
 /// What has to stand after `w:lang` in `w:rPr`.
 fn follows_lang(e: &Elem) -> bool {
-    matches!(
-        e.name.as_slice(),
-        b"w:eastAsianLayout" | b"w:specVanish" | b"w:oMath" | b"w:rPrChange"
-    )
+    // Extensions such as `w14:shadow` come after all others.
+    e.prefix() != b"w"
+        || matches!(
+            e.name.as_slice(),
+            b"w:eastAsianLayout" | b"w:specVanish" | b"w:oMath" | b"w:rPrChange"
+        )
 }
 
 /// `de` for `de-AT`. The two forms of Norwegian count as one.
@@ -194,6 +196,14 @@ mod tests {
     }
 
     const DEFAULTS: &str = r#"<w:docDefaults><w:rPrDefault><w:rPr><w:lang w:val="en-US" w:eastAsia="ja-JP" w:bidi="ar-SA"/></w:rPr></w:rPrDefault></w:docDefaults>"#;
+
+    #[test]
+    fn marks_go_before_extensions() {
+        let mut doc = Document::parse(b"<w:rPr><w:b/><w14:shadow/></w:rPr>", "x").unwrap();
+        child_before(&mut doc.root, b"w:lang", follows_lang);
+        let xml = String::from_utf8(doc.to_bytes()).unwrap();
+        assert_eq!(xml, "<w:rPr><w:b/><w:lang/><w14:shadow/></w:rPr>");
+    }
 
     #[test]
     fn marks_of_the_source_language_change_and_others_stay() {

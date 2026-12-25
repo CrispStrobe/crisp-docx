@@ -17,12 +17,16 @@
 //! Paragraphs in text boxes count as paragraphs of their own, before the one
 //! that contains the box. Paragraphs without a translation are not touched.
 //!
+//! After the paragraphs come the descriptions of images and tables, which programs
+//! read aloud. They are attributes without formatting.
+//!
 //! Charts and SmartArt are stories, too ([`Story::drawing_parts`]). Their
 //! paragraphs, and the names of series and categories, only get the new text.
 
 use std::collections::HashSet;
 use std::ops::Range;
 
+use crate::description;
 use crate::drawing;
 use crate::error::{Error, Result};
 use crate::ns::{PART_DOCUMENT, PART_DOCUMENT_RELS};
@@ -129,14 +133,14 @@ pub struct Story {
 
 impl Story {
     /// The parts with text that readers see: the main text first, then its
-    /// footnotes, endnotes, headers and footers. Comments are not among them.
+    /// footnotes, endnotes, headers, footers and comments.
     pub fn parts(pkg: &Package) -> Result<Vec<String>> {
         let mut out = vec![PART_DOCUMENT.to_string()];
         let Some(rels) = pkg.get_part(PART_DOCUMENT_RELS) else {
             return Ok(out);
         };
         let rels = Document::parse(rels, PART_DOCUMENT_RELS)?;
-        for kind in ["footnotes", "endnotes", "header", "footer"] {
+        for kind in ["footnotes", "endnotes", "header", "footer", "comments"] {
             out.extend(related(pkg, &rels, PART_DOCUMENT, &[kind]));
         }
         Ok(out)
@@ -146,17 +150,9 @@ impl Story {
     /// shapes that are drawn onto charts.
     pub fn drawing_parts(pkg: &Package, part: &str) -> Result<Vec<String>> {
         const KINDS: [&str; 4] = ["chart", "chartEx", "diagramData", "diagramDrawing"];
-        let related = |part: &str, kinds: &[&str]| -> Result<Vec<String>> {
-            let (folder, file) = part.rsplit_once('/').unwrap_or(("", part));
-            let name = format!("{folder}/_rels/{file}.rels");
-            match pkg.get_part(&name) {
-                Some(rels) => Ok(related(pkg, &Document::parse(rels, &name)?, part, kinds)),
-                None => Ok(Vec::new()),
-            }
-        };
         let mut out = Vec::new();
-        for drawing in related(part, &KINDS)? {
-            let shapes = related(&drawing, &["chartUserShapes"])?;
+        for drawing in related_parts(pkg, part, &KINDS)? {
+            let shapes = related_parts(pkg, &drawing, &["chartUserShapes"])?;
             out.push(drawing);
             out.extend(shapes);
         }
@@ -171,6 +167,21 @@ impl Story {
     /// Whether these are the footnotes or the endnotes.
     pub fn is_notes(&self) -> bool {
         matches!(self.doc.root.local(), b"footnotes" | b"endnotes")
+    }
+
+    /// The part with the building blocks of the document. Among them are the hints
+    /// that empty content controls show.
+    pub fn glossary_part(pkg: &Package) -> Result<Option<String>> {
+        let Some(rels) = pkg.get_part(PART_DOCUMENT_RELS) else {
+            return Ok(None);
+        };
+        let rels = Document::parse(rels, PART_DOCUMENT_RELS)?;
+        Ok(related(pkg, &rels, PART_DOCUMENT, &["glossaryDocument"]).pop())
+    }
+
+    /// Whether these are the comments.
+    pub fn is_comments(&self) -> bool {
+        self.doc.root.local() == b"comments"
     }
 
     /// Whether this is a chart or a SmartArt graphic.
@@ -194,7 +205,8 @@ impl Story {
     }
 
     /// The text of every paragraph, with `\t` and `\n` for tabs and line
-    /// breaks. Paragraphs without text are empty strings.
+    /// breaks. Paragraphs without text are empty strings. Then the descriptions of
+    /// images and tables, each once.
     pub fn texts(&self) -> Vec<String> {
         let mut out = Vec::new();
         if self.is_drawing() {
@@ -202,12 +214,17 @@ impl Story {
             return out;
         }
         each_paragraph(&self.doc.root, &mut |p| out.push(Paragraph::parse(p).text));
+        out.extend(description::all(&self.doc.root));
         out
     }
 
     /// Replace the text of the paragraphs that have a translation. The indices
     /// are those of [`Story::texts`].
     pub fn translate(&mut self, translations: &[Option<Translation>]) -> Result<()> {
+        let descriptions = match self.is_drawing() {
+            true => Vec::new(),
+            false => description::all(&self.doc.root),
+        };
         let mut index = 0;
         if self.is_drawing() {
             drawing::each_text(&mut self.doc.root, &mut |e, source| {
@@ -232,6 +249,15 @@ impl Story {
         // Also makes sure that the result is well-formed.
         self.doc = Document::parse(&self.doc.to_bytes(), &self.part)?;
         number_format_changes(&mut self.doc.root);
+        // By their text, since images may have changed places.
+        let new: Vec<(String, &str)> = descriptions
+            .into_iter()
+            .zip(translations.iter().skip(index))
+            .filter_map(|(old, new)| Some((old, new.as_ref()?.text.trim())))
+            .collect();
+        if !new.is_empty() {
+            description::replace(&mut self.doc.root, &new);
+        }
         Ok(())
     }
 
@@ -266,6 +292,16 @@ fn number_format_changes(root: &mut Elem) {
     }
     let mut next = highest(root);
     number(root, &mut HashSet::new(), &mut next);
+}
+
+/// The parts that the relationships of `part` name for one of `kinds`.
+pub(crate) fn related_parts(pkg: &Package, part: &str, kinds: &[&str]) -> Result<Vec<String>> {
+    let (folder, file) = part.rsplit_once('/').unwrap_or(("", part));
+    let name = format!("{folder}/_rels/{file}.rels");
+    match pkg.get_part(name.trim_start_matches('/')) {
+        Some(rels) => Ok(related(pkg, &Document::parse(rels, &name)?, part, kinds)),
+        None => Ok(Vec::new()),
+    }
 }
 
 /// The parts that `rels`, the relationships of `part`, name for one of `kinds`.
@@ -1597,12 +1633,9 @@ mod tests {
         ];
         let rels = format!("<Relationships>{}</Relationships>", rels.concat());
         pkg.set_part(PART_DOCUMENT_RELS, rels.into_bytes());
-        let names = ["footnotes", "header1", "header2", "footer1"].map(|n| format!("word/{n}.xml"));
-        for part in names
-            .iter()
-            .map(String::as_str)
-            .chain(["word/comments.xml"])
-        {
+        let names = ["footnotes", "header1", "header2", "footer1", "comments"];
+        let names = names.map(|n| format!("word/{n}.xml"));
+        for part in &names {
             pkg.set_part(part, Vec::new());
         }
         let parts = Story::parts(&pkg).unwrap();

@@ -102,23 +102,41 @@ impl Package {
                 path: tmp.clone(),
                 source: e,
             })?;
-            let mut zw = zip::ZipWriter::new(f);
-            let opts: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Deflated);
-            for entry in &self.entries {
-                zw.start_file(&entry.name, opts)?;
-                zw.write_all(&entry.data).map_err(|e| Error::Io {
-                    path: tmp.clone(),
-                    source: e,
-                })?;
-            }
-            zw.finish()?;
+            let write = |e: std::io::Error| Error::Io {
+                path: tmp.clone(),
+                source: e,
+            };
+            self.write_zip(f, write)?;
         }
         std::fs::rename(&tmp, path).map_err(|e| Error::Io {
             path: path.into(),
             source: e,
         })?;
         Ok(())
+    }
+
+    /// The package as the bytes of a zip file.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        let write = |e: std::io::Error| Error::Io {
+            path: self.source.clone().unwrap_or_default(),
+            source: e,
+        };
+        Ok(self.write_zip(Cursor::new(Vec::new()), write)?.into_inner())
+    }
+
+    fn write_zip<W: Write + Seek>(
+        &self,
+        to: W,
+        error: impl Fn(std::io::Error) -> Error,
+    ) -> Result<W> {
+        let mut zw = zip::ZipWriter::new(to);
+        let opts: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for entry in &self.entries {
+            zw.start_file(&entry.name, opts)?;
+            zw.write_all(&entry.data).map_err(&error)?;
+        }
+        Ok(zw.finish()?)
     }
 
     /// Borrow a part's bytes by path. `None` if the part isn't present.

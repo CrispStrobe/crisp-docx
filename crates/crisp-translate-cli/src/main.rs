@@ -82,6 +82,10 @@ struct Cli {
     #[arg(long)]
     skip_notes: bool,
 
+    /// Leave comments in the source language. They are not sent to the provider then.
+    #[arg(long)]
+    skip_comments: bool,
+
     /// Terms with a fixed translation: a text file with one per line, the term,
     /// a tab or `=`, and its translation. A term alone stays as it is.
     #[arg(long, value_name = "FILE")]
@@ -225,7 +229,7 @@ async fn main() -> Result<ExitCode> {
     for part in parts {
         let story =
             Story::open(&pkg, &part).with_context(|| format!("reading paragraphs from {part}"))?;
-        if cli.skip_notes && story.is_notes() {
+        if cli.skip_notes && story.is_notes() || cli.skip_comments && story.is_comments() {
             skipped.push(part);
             continue;
         }
@@ -396,10 +400,7 @@ async fn main() -> Result<ExitCode> {
         if is_untranslated(source, &text) {
             untranslated.push(name.as_str());
         }
-        let (lost, new) = (
-            numbers::missing(source, &text),
-            numbers::missing(&text, source),
-        );
+        let (lost, new) = numbers::changed(source, &text);
         if !lost.is_empty() {
             other_numbers.push(format!("{name} lacks {}", lost.join(" and ")));
         }
@@ -474,6 +475,33 @@ async fn main() -> Result<ExitCode> {
             .with_context(|| format!("writing the translation into {}", story.part()))?;
         story.save(&mut pkg);
     }
+    // Hints of empty content controls, which are in the text as well. Other building
+    // blocks are not part of the document and are not sent to the provider.
+    if let Some(part) = Story::glossary_part(&pkg).context("reading the parts of the document")? {
+        let mut story = Story::open(&pkg, &part).with_context(|| format!("reading {part}"))?;
+        let translations: Vec<Option<Translation>> = story
+            .texts()
+            .iter()
+            .map(|source| {
+                let is_text = !pieces::pieces(source).is_empty();
+                let text = is_text.then(|| pieces::replace(source, known).ok())??;
+                Some(Translation {
+                    words: WordLinks {
+                        src_words: word_ranges(source),
+                        tgt_words: word_ranges(&text),
+                        links: estimate_links(source, &text),
+                    },
+                    text,
+                    run_formatting: false,
+                })
+            })
+            .collect();
+        story
+            .translate(&translations)
+            .with_context(|| format!("writing the translation into {part}"))?;
+        story.save(&mut pkg);
+    }
+    crisp_docx_core::update_chart_data(&mut pkg, &before).context("updating the data of charts")?;
     crisp_docx_core::update_bound_text(&mut pkg, &before)
         .context("updating the data of content controls")?;
     // Only if the title is a text of the document: nothing else goes to a provider.
