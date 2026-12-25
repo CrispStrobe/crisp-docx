@@ -37,9 +37,14 @@ pub enum Error {
         expected: usize,
     },
 
-    /// Encoder produced no tokens for one of the input texts (e.g. empty
-    /// string).
+    /// One of the input texts has no words (empty or only whitespace).
     #[cfg(feature = "crispembed")]
-    #[error("encoder produced no tokens for {0}")]
-    Untokenizable(&'static str),
+    #[error("no words in {0}")]
+    NoWords(&'static str),
+
+    /// CrispEmbed could not align the words, e.g. because the model is not a
+    /// supported encoder.
+    #[cfg(feature = "crispembed")]
+    #[error("word alignment failed: {0}")]
+    Align(String),
 }

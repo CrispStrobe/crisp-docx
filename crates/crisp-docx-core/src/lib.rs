@@ -32,6 +32,7 @@ mod clean_runs;
 mod footnote_format;
 mod heading_inference;
 mod inline_md;
+mod language;
 mod normalize_tags;
 mod note_injection;
 mod notes_check;
@@ -42,6 +43,7 @@ mod quote_style;
 mod rsid_strip;
 mod sanitize;
 mod steps;
+mod story;
 mod strip_paragraph_bold;
 mod style_classify;
 mod style_mapper;
@@ -57,6 +59,7 @@ pub use heading_inference::{
     apply_heading_inferences, apply_headings_in_place, infer_heading_levels, HeadingInference,
     InPlaceHeadingReport,
 };
+pub use language::set_language;
 pub use normalize_tags::normalize_tags;
 pub use note_injection::{inject_footnotes, InjectionReport};
 pub use notes_check::{check_notes, InlineMarker, NoteId, NotesCheckReport, MAX_LISTED_MARKERS};
@@ -76,6 +79,7 @@ pub use steps::{
     apply_steps, paragraph_texts, ParagraphFormat, RunFormat, SectionFormat, Step, StepReport,
     Target,
 };
+pub use story::{Story, Translation, WordLinks};
 pub use strip_paragraph_bold::strip_paragraph_bold;
 pub use style_classify::{classify_style, SemanticClass, StyleClassification};
 pub use style_mapper::{apply_style_mapping, StyleIndex, StyleInfo, StyleMapper};

@@ -1,7 +1,7 @@
 //! Re-distribute source-run formatting onto translated text via word
 //! alignment.
 //!
-//! This is the bridge between [`crate::embed::align_texts`] and a
+//! This is the bridge between [`crate::align_texts`] and a
 //! caller's run-level paragraph data model. Given:
 //!
 //! - **Source runs**: ordered `(text, format_id)` pairs (where
@@ -13,7 +13,7 @@
 //! - **Target text**: the translation produced externally (e.g. by an
 //!   LLM). Different word order, different lengths.
 //! - **Word edges**: source-word-idx → target-word-idx pairs from
-//!   [`crate::embed::align_texts`].
+//!   [`crate::align_texts`].
 //!
 //! The function emits **target runs**: a `Vec<TargetRun>` covering the
 //! whole target text exactly once. Each target run carries the
@@ -34,25 +34,25 @@
 //! 4. For each target word, find any source word that aligns to it
 //!    (via `word_edges`). Pick that source word's `format_id`. If no
 //!    edge exists, inherit from the nearest aligned neighbour
-//!    (left-then-right scan). If still nothing, use `default_format_id`.
+//!    (left-then-right scan). If still nothing, use
+//!    `default_format`, else the longest source run's format.
 //! 5. Walk the target text, splitting on word boundaries, and emit one
 //!    `TargetRun` per maximal run of same-`format_id` words plus the
 //!    inter-word whitespace.
 //!
 //! ## Limitations
 //!
-//! - Word boundaries are detected as ASCII whitespace runs. For
-//!   languages that don't separate words by spaces (Chinese, Japanese,
-//!   Thai) the aligner already breaks on subword units, but this
-//!   coarsening step degrades — every "word" becomes one character.
-//!   Treat output as best-effort there.
-//! - Inline footnote anchors are NOT redistributed here — the caller
-//!   is expected to thread them through via a separate channel (the
-//!   `crisp-docx-core::Run::footnote_refs` field), placing them at
-//!   the matching source-word-aligned target word.
+//! - Words are split at Unicode word boundaries, punctuation separate.
+//!   For languages that don't separate words by spaces (Chinese,
+//!   Japanese, Thai) that mostly means one character per word. Treat
+//!   output as best-effort there.
+//! - This is about formatting only. `crisp_docx_core::Story` takes the same
+//!   word links and also moves links, note marks, images and fields.
+
+use crate::words::split_words;
 
 #[cfg(feature = "crispembed")]
-use crate::{algorithm::Strategy, embed::align_texts};
+use crate::embed::align_texts;
 
 /// One input run: text plus an opaque format identifier the caller can
 /// use to look up the run's `rPr` bytes (or anything else).
@@ -75,15 +75,18 @@ pub struct TargetRun<F> {
 
 /// Compute target runs from `source_runs` and a `translated_text` using
 /// the provided `word_edges`. `word_edges` are `(src_word_idx,
-/// tgt_word_idx)` pairs as returned by
-/// [`crate::embed::align_texts`]'s `word_edges` field.
+/// tgt_word_idx)` pairs as returned in [`crate::align_texts`]'s
+/// `word_edges` field: words are split at Unicode word boundaries and
+/// every punctuation mark counts as a word.
 ///
 /// `default_format` is used for target words that have no aligned
-/// source word (e.g. inserted determiners). When `None`, gaps fall
-/// through to the nearest neighbour's format.
+/// source word (e.g. inserted determiners) and no aligned neighbour.
+/// When `None`, such words take the format of the longest source run, so
+/// that no text is lost.
 ///
 /// Returns target runs in document order, partitioning the translated
-/// text exactly once.
+/// text exactly once. Only an empty `source_runs` without a
+/// `default_format` returns nothing.
 pub fn transfer_format_via_words<F>(
     source_runs: &[SourceRun<F>],
     translated_text: &str,
@@ -103,13 +106,13 @@ where
         src_text.push_str(&r.text);
     }
 
-    // 2. Word boundaries on both sides (whitespace-delimited).
-    let src_words = words(&src_text);
-    let tgt_words = words(translated_text);
+    // 2. Word boundaries on both sides, split as the aligner splits.
+    let src_words = split_words(&src_text);
+    let tgt_words = split_words(translated_text);
 
     // 3. For each source word, pick the most-common run index across
     //    its character span. The character spans we have are over the
-    //    source CHARACTER buffer; src_words returns char indices.
+    //    source CHARACTER buffer.
     let src_word_format: Vec<Option<F>> = src_words
         .iter()
         .map(|w| {
@@ -138,13 +141,20 @@ where
         }
     }
 
+    let fallback = default_format.or_else(|| {
+        let longest = source_runs.iter().max_by_key(|r| r.text.chars().count());
+        longest.map(|r| r.format_id.clone())
+    });
+
     // 5. Per target word, pick a format_id. Direct edge → pick the
     //    first source word's format. No edge → scan outward for a
     //    neighbour that has one.
     let tgt_word_format: Vec<Option<F>> = (0..tgt_words.len())
         .map(|j| {
             if let Some(&s_idx) = tgt_to_srcs[j].first() {
-                return src_word_format.get(s_idx).cloned().flatten();
+                if let Some(Some(f)) = src_word_format.get(s_idx).cloned() {
+                    return Some(f);
+                }
             }
             // scan left
             for k in (0..j).rev() {
@@ -162,7 +172,7 @@ where
                     }
                 }
             }
-            default_format.clone()
+            fallback.clone()
         })
         .collect();
 
@@ -194,8 +204,6 @@ where
         } else if let Some(prev) = out.last() {
             let p = prev.format_id.clone();
             push_or_merge(&mut out, chunk, p);
-        } else if let Some(def) = default_format.clone() {
-            push_or_merge(&mut out, chunk, def);
         }
         cursor = w.end;
     }
@@ -206,7 +214,7 @@ where
         let fmt = out
             .last()
             .map(|r| r.format_id.clone())
-            .or_else(|| default_format.clone());
+            .or_else(|| fallback.clone());
         if let Some(f) = fmt {
             push_or_merge(&mut out, chunk, f);
         }
@@ -226,37 +234,6 @@ fn push_or_merge<F: PartialEq + Clone>(out: &mut Vec<TargetRun<F>>, chunk: &str,
         text: chunk.to_string(),
         format_id: fmt,
     });
-}
-
-#[derive(Debug, Clone, Copy)]
-struct WordSpan {
-    /// Inclusive char index.
-    start: usize,
-    /// Exclusive char index.
-    end: usize,
-}
-
-/// Whitespace-delimited word spans, in character indices.
-fn words(s: &str) -> Vec<WordSpan> {
-    let mut out: Vec<WordSpan> = Vec::new();
-    let mut start: Option<usize> = None;
-    for (i, c) in s.chars().enumerate() {
-        if c.is_whitespace() {
-            if let Some(st) = start.take() {
-                out.push(WordSpan { start: st, end: i });
-            }
-        } else if start.is_none() {
-            start = Some(i);
-        }
-    }
-    let len = s.chars().count();
-    if let Some(st) = start {
-        out.push(WordSpan {
-            start: st,
-            end: len,
-        });
-    }
-    out
 }
 
 /// Convert a character index into a byte offset for safe slicing.
@@ -282,14 +259,14 @@ pub fn translate_runs<F>(
     model: &mut crispembed::CrispEmbed,
     source_runs: &[SourceRun<F>],
     translated_text: &str,
-    strategy: Strategy,
+    options: &crispembed::WordAlignOptions,
     default_format: Option<F>,
 ) -> Result<TranslatedRuns<F>, crate::Error>
 where
     F: Clone + PartialEq,
 {
     let src_text: String = source_runs.iter().map(|r| r.text.as_str()).collect();
-    let alignment = align_texts(model, &src_text, translated_text, strategy)?;
+    let alignment = align_texts(model, &src_text, translated_text, options)?;
     let runs = transfer_format_via_words(
         source_runs,
         translated_text,
@@ -299,8 +276,8 @@ where
     Ok(TranslatedRuns {
         runs,
         word_edges: alignment.word_edges,
-        src_words: alignment.src_words.iter().map(|w| w.text.clone()).collect(),
-        tgt_words: alignment.tgt_words.iter().map(|w| w.text.clone()).collect(),
+        src_words: alignment.src_words,
+        tgt_words: alignment.tgt_words,
     })
 }
 
@@ -377,6 +354,33 @@ mod tests {
     }
 
     #[test]
+    fn punctuation_does_not_shift_the_word_indices() {
+        // The aligner counts "," as a word, so "dogs" and "Hunde" are
+        // word 4, not 3.
+        let run = |text: &str, format_id| SourceRun {
+            text: text.to_string(),
+            format_id,
+        };
+        let src = vec![
+            run("Yes, I love ", "plain"),
+            run("dogs", "bold"),
+            run(".", "plain"),
+        ];
+        // Yes=Ja ,=, I=ich love=liebe dogs=Hunde .=.
+        let edges = vec![(0, 0), (1, 1), (2, 3), (3, 2), (4, 4), (5, 5)];
+        let out = transfer_format_via_words(&src, "Ja, liebe ich Hunde.", &edges, None);
+        let got: Vec<_> = out.iter().map(|r| (r.text.as_str(), r.format_id)).collect();
+        assert_eq!(
+            got,
+            [
+                ("Ja, liebe ich ", "plain"),
+                ("Hunde", "bold"),
+                (".", "plain")
+            ]
+        );
+    }
+
+    #[test]
     fn unaligned_words_inherit_from_neighbour() {
         let src = vec![
             SourceRun {
@@ -413,6 +417,24 @@ mod tests {
         for r in &out {
             assert_eq!(r.format_id, "default");
         }
+    }
+
+    #[test]
+    fn text_survives_missing_and_invalid_edges() {
+        let run = |text: &str, format_id| SourceRun {
+            text: text.to_string(),
+            format_id,
+        };
+        let src = vec![run("Note: ", "bold"), run("see the appendix.", "plain")];
+        let text = "  Siehe Anhang. ";
+        for edges in [vec![], vec![(99, 0)], vec![(0, 99)]] {
+            let out = transfer_format_via_words(&src, text, &edges, None);
+            assert_eq!(out.len(), 1, "{edges:?}");
+            assert_eq!((out[0].text.as_str(), out[0].format_id), (text, "plain"));
+        }
+        // Text without any word, e.g. a lone space.
+        let out = transfer_format_via_words(&src, " ", &[], None);
+        assert_eq!(out[0].text, " ");
     }
 
     #[test]

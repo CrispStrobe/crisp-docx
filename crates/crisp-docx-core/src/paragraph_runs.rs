@@ -8,6 +8,9 @@
 //! `<w:r>` with its `<w:rPr>` so the caller can transform them
 //! piecewise and we can stitch the result back together.
 //!
+//! Only text, `rPr`, footnote marks and bookmarks survive. To change the text
+//! and keep links, images, fields and the rest, use [`crate::Story`].
+//!
 //! The pipeline this enables:
 //!
 //! ```text
@@ -98,6 +101,7 @@ pub fn extract_paragraphs(pkg: &Package) -> Result<Vec<ParagraphInfo>> {
     let mut out: Vec<ParagraphInfo> = Vec::new();
     let mut cur: Option<ParagraphInfo> = None;
     let mut p_depth = 0i32;
+    let mut nested = 0i32;
 
     // pPr capture: when inside <w:p> and we open <w:pPr>, accumulate
     // every byte through the matching close into a side buffer.
@@ -129,6 +133,15 @@ pub fn extract_paragraphs(pkg: &Package) -> Result<Vec<ParagraphInfo>> {
             Event::Start(e) if e.name().as_ref() == b"w:p" && p_depth == 0 => {
                 p_depth = 1;
                 cur = Some(ParagraphInfo::default());
+            }
+            // A paragraph in a text box: its text counts for the one around it.
+            Event::Start(e) if e.name().as_ref() == b"w:p" => {
+                nested += 1;
+                r_depth += i32::from(in_r);
+            }
+            Event::End(e) if e.name().as_ref() == b"w:p" && nested > 0 => {
+                nested -= 1;
+                r_depth -= i32::from(in_r);
             }
             Event::End(e) if e.name().as_ref() == b"w:p" && p_depth == 1 => {
                 p_depth = 0;
@@ -290,6 +303,7 @@ pub fn replace_paragraphs(pkg: &mut Package, paragraphs: &[ParagraphInfo]) -> Re
     let mut p_index = 0usize;
     let mut rewriting = false;
     let mut p_depth = 0i32;
+    let mut nested = 0i32;
 
     loop {
         let evt = reader
@@ -314,6 +328,9 @@ pub fn replace_paragraphs(pkg: &mut Package, paragraphs: &[ParagraphInfo]) -> Re
                 }
                 p_depth = 1;
             }
+            // A paragraph in a text box is part of the one around it.
+            Event::Start(e) if rewriting && e.name().as_ref() == b"w:p" => nested += 1,
+            Event::End(e) if rewriting && nested > 0 && e.name().as_ref() == b"w:p" => nested -= 1,
             Event::End(e) if e.name().as_ref() == b"w:p" && p_depth == 1 => {
                 writer.write_event(Event::End(e.clone())).map_err(xml_err)?;
                 rewriting = false;

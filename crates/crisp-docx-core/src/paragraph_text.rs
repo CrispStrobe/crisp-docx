@@ -3,7 +3,7 @@
 //! paragraph's pPr (paragraph properties: style, alignment, …) and the
 //! original run-level rPr where possible.
 //!
-//! Used by the `crisp-translate` CLI as the bookend operations around
+//! Used as the bookend operations around
 //! LLM translation:
 //!
 //! ```text
@@ -18,9 +18,8 @@
 //! `rPr` carried forward. Footnote references inside paragraphs are
 //! preserved.
 //!
-//! When `crisp-docx-align` lands a token-offset bridge, this module's
-//! `replace_*` function will gain a sibling that re-aligns runs to the
-//! translated text.
+//! Links, images, fields and other content without text are dropped. To keep
+//! them, use [`crate::Story`].
 
 use std::borrow::Cow;
 
@@ -132,6 +131,7 @@ pub fn replace_paragraph_texts(pkg: &mut Package, new_texts: &[String]) -> Resul
     // them back in.
     let mut rewriting = false;
     let mut p_depth = 0i32;
+    let mut nested = 0i32;
     let mut captured_ppr: Option<Vec<u8>> = None;
     let mut captured_footnote_refs: Vec<Vec<u8>> = Vec::new();
     let mut captured_bookmark_starts: Vec<Vec<u8>> = Vec::new();
@@ -170,6 +170,9 @@ pub fn replace_paragraph_texts(pkg: &mut Package, new_texts: &[String]) -> Resul
                 }
                 p_depth = 1;
             }
+            // A paragraph in a text box is part of the one around it.
+            Event::Start(e) if rewriting && e.name().as_ref() == b"w:p" => nested += 1,
+            Event::End(e) if rewriting && nested > 0 && e.name().as_ref() == b"w:p" => nested -= 1,
             Event::End(e) if e.name().as_ref() == b"w:p" && p_depth == 1 => {
                 if rewriting {
                     emit_rewritten_paragraph(
@@ -377,6 +380,27 @@ mod tests {
         let pkg = Package::from_bytes(&make_doc(body)).unwrap();
         let texts = extract_paragraph_texts(&pkg).unwrap();
         assert_eq!(texts, vec!["Hello.".to_string()]);
+    }
+
+    #[test]
+    fn text_boxes_leave_the_xml_well_formed() {
+        let inner = "<w:p><w:r><w:t>Box</w:t></w:r></w:p>";
+        let body = format!(
+            "<w:body><w:p><w:r><w:t>A</w:t></w:r><w:r><w:pict>{inner}</w:pict></w:r><w:r><w:t>B</w:t></w:r></w:p><w:p><w:r><w:t>C</w:t></w:r></w:p></w:body>"
+        );
+        let mut pkg = Package::from_bytes(&make_doc(&body)).unwrap();
+        assert_eq!(extract_paragraph_texts(&pkg).unwrap(), ["ABoxB", "C"]);
+        let runs = crate::extract_paragraph_runs(&pkg).unwrap();
+        let texts: Vec<String> = runs.iter().map(|p| p.full_text()).collect();
+        assert_eq!(texts, ["ABoxB", "C"]);
+        let mut other = pkg.clone();
+        crate::replace_paragraph_runs(&mut other, &runs).unwrap();
+        replace_paragraph_texts(&mut pkg, &["X".into(), "Y".into()]).unwrap();
+        for (pkg, texts) in [(&pkg, ["X", "Y"]), (&other, ["ABoxB", "C"])] {
+            assert_eq!(extract_paragraph_texts(pkg).unwrap(), texts);
+            let part = pkg.get_part(PART_DOCUMENT).unwrap();
+            assert!(crate::xml_tree::Document::parse(part, "t").is_ok());
+        }
     }
 
     #[test]

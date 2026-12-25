@@ -9,6 +9,16 @@ Changes since the v0.1.0 release tag. The machine contract, `pipeline`
 and the new primitives are new features, so the next tag is `v0.2.0`.
 
 ### Added
+- **`Story`** (core): replace the text of the paragraphs in a part of the
+  package and keep everything else in place, given links between words.
+  `estimate_links` and `word_ranges` (align) supply such links without a model.
+- **`crisp-translate` continues an interrupted or incomplete run** instead of
+  translating everything again. Finished translations are kept next to the output
+  until all is done. An output folder that cannot be written to is noticed before
+  the first request.
+- `crisp-translate` also translates footnotes, endnotes, headers and footers.
+- `crisp-translate` accepts languages with a region, such as `de-AT`.
+- `crisp-translate` sends equal paragraphs to the model only once.
 - **Machine contract `crisp-docx/1`**: global `--json` on every subcommand
   prints one envelope line — `{"ok":true,"contract":"crisp-docx/1","command",…,"result",…,"warnings":[…]}`
   or `{"ok":false,…,"error":{"code","message","detail"}}`. Stable exit
@@ -70,6 +80,17 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
 - `crisp-translate-cli`: split `--features align` into independent `align` (CrispEmbed encoder) + `nmt` (CrispASR offline NMT) + `full` (both). Users can build only what they need.
 
 ### Changed
+- **`crisp-docx-align` uses CrispEmbed's `align_words`**, a port of
+  awesome-align and SimAlign, in place of its own extraction over final-layer
+  embeddings. `align_texts` and `translate_runs` take `&WordAlignOptions`
+  instead of `Strategy`, which is gone; `WordAlignOptions::default()` replaces
+  `Strategy::Itermax { min_sim: 0.3 }`. `TextAlignment` has the words as strings
+  and the links, no tokens; `Error::Untokenizable` is now `Error::NoWords`.
+  Needs a CrispEmbed with `align_words` (newer than 0.17.21). LFM2 and
+  UltraBERT can no longer align. Paragraphs of several sentences are aligned
+  part by part, so long ones keep their formatting to the end.
+- `crisp-translate --preserve-formatting` loads and tries the alignment model
+  before it translates.
 - CLI errors exit with the sysexits codes above instead of 1 (a failed
   `check` without `--json` still exits 1).
 - Releases publish `SHA256SUMS` (was `sha256sums.txt`); CI cancels
@@ -77,6 +98,42 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
   for PR wheels.
 
 ### Fixed
+- **A rate limit or a busy server left paragraphs untranslated.** Such requests
+  are now retried, for as long as `Retry-After` says or 1, 2, 4 … seconds.
+- **Translations that were cut off at the token limit went into the document.**
+  They are errors now, as are refused and empty answers, so the next provider in
+  the chain gets a try.
+- **`crisp-translate` exited with 0 when paragraphs had failed.** It now exits
+  with 3, and with 1 and no output if nothing could be translated.
+- `crisp-translate` asked the model to keep the source word order even without
+  `--preserve-formatting`. It now asks for a natural translation there.
+- **Word marked translated text as misspelled**, because `crisp-translate` left it
+  marked as the source language. It is now marked as the target language
+  (`set_language` in core, `Language::locale` in llm), or as `--target-locale` says.
+- When the service failed for good in the middle of a document, every remaining
+  paragraph was still tried. Now the run stops asking after five failures in a row.
+- An error message with non-ASCII text could end the run with a panic.
+- Anthropic: the default model was retired; it is now `claude-sonnet-5-6`. The
+  request no longer has a `temperature`, which current models reject.
+- **`crisp-translate` lost everything in a translated paragraph that is not
+  text**: hyperlinks, images, endnote and comment marks, formulas and page
+  breaks. Fields became plain text, and footnote marks went to the end of the
+  paragraph. All of these now move to the matching place in the translation.
+- **`crisp-translate` wrote a file that is not valid XML when the document had
+  a text box.** Paragraphs in text boxes are now translated on their own.
+  `replace_paragraph_texts` and `replace_paragraph_runs` keep the XML valid too,
+  but still drop the box.
+- **Paragraphs without words were sent to the model**, and its answer replaced
+  the image or page break in them. They now stay as they are.
+- **With WordPiece models such as mBERT, `--preserve-formatting` could put bold
+  and italics on the wrong words or lose them** when source and translation
+  differ in punctuation. The aligner counted punctuation as words, the format
+  transfer did not. Both now split at the same Unicode word boundaries.
+- **`transfer_format_via_words` could drop translated text** at the start of a
+  paragraph when no alignment link gave it a format and no default was set.
+- **`crisp-translate` emptied a paragraph when the model answered with nothing.**
+  It now keeps the source text and warns. A paragraph that cannot be aligned no
+  longer ends the run; it gets the format of its longest run.
 - `apply-steps` rejected the documented `numbered` key of the `list` op.
 - release.yml: the checksum job ran `gh` without a checkout or `GH_REPO`.
 - **crisp-translate-cli concurrency bug**: `buffer_unordered` scrambled paragraph order in the output docx. Switched to `buffered(N)` which preserves input order at the same throughput. Surfaced by inspecting v0.2 output vs v0.1 — paragraph #2 in v0.1 was the source's paragraph #4, etc.

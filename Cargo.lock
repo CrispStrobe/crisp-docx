@@ -223,6 +223,7 @@ dependencies = [
  "crispembed",
  "serde",
  "thiserror 1.0.69",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -302,7 +303,7 @@ version = "0.8.32"
 
 [[package]]
 name = "crispembed"
-version = "0.17.21"
+version = "0.17.22"
 dependencies = [
  "crispembed-sys",
  "libc",
@@ -310,7 +311,7 @@ dependencies = [
 
 [[package]]
 name = "crispembed-sys"
-version = "0.17.21"
+version = "0.17.22"
 
 [[package]]
 name = "crossbeam-utils"
@@ -1655,6 +1656,12 @@ name = "unicode-ident"
 version = "1.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e6e4313cd5fcd3dad5cafa179702e2b244f760991f45397d14d4ebf38247da75"
+
+[[package]]
+name = "unicode-segmentation"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f6ccf251212114b54433ec949fd6a7841275f9ada20dddd2f29e9ceea4501493"
 
 [[package]]
 name = "unindent"

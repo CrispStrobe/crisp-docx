@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::Error;
 
 mod anthropic;
+mod http;
 #[cfg(feature = "nmt")]
 pub mod nmt;
 mod ollama;
@@ -68,7 +69,7 @@ pub struct ProviderConfig {
     pub kind: ProviderKind,
     /// API key. Required for OpenAI, Anthropic, Groq; ignored for Ollama.
     pub api_key: Option<String>,
-    /// Model name (e.g. `gpt-4o-mini`, `claude-3-5-sonnet-20241022`,
+    /// Model name (e.g. `gpt-4o-mini`, `claude-sonnet-5-6`,
     /// `llama3.2`).
     pub model: String,
     /// Override the default base URL. Use to point OpenAI/Anthropic/Ollama
@@ -203,6 +204,13 @@ impl Language {
                 code,
             };
         }
+        // A code with a region, such as "de-AT" or "pt_BR".
+        if let Some((code, _)) = split_locale(trimmed) {
+            if let Some(name) = name_for_code(&code) {
+                let name = format!("{name} ({})", trimmed.replace('_', "-"));
+                return Self { name, code };
+            }
+        }
         // Longer / non-ASCII → treat as a name; look up code.
         match code_for_name(trimmed) {
             Some(code) => Self {
@@ -215,6 +223,50 @@ impl Language {
             },
         }
     }
+
+    /// Language tag with a region, as Word uses it, for the same strings as
+    /// [`Self::parse`]: `de-DE` for `"German"`, `de-AT` for `"de-AT"`.
+    /// Without a region in the string it is the usual one, such as `pt-BR` for
+    /// Portuguese. `None` if the language is not known.
+    pub fn locale(s: &str) -> Option<String> {
+        if split_locale(s.trim()).is_some() {
+            return Some(s.trim().replace('_', "-"));
+        }
+        let code = Self::parse(s).code;
+        let region = match code.as_str() {
+            "en" => "US",
+            "pt" => "BR",
+            "uk" => "UA",
+            "cs" => "CZ",
+            "sv" => "SE",
+            "no" => return Some("nb-NO".into()),
+            "da" => "DK",
+            "el" => "GR",
+            "ar" => "SA",
+            "he" => "IL",
+            "zh" => "CN",
+            "ja" => "JP",
+            "ko" => "KR",
+            "hi" => "IN",
+            "vi" => "VN",
+            "sr" => "Cyrl-RS",
+            "sl" => "SI",
+            _ => {
+                name_for_code(&code)?;
+                return Some(format!("{code}-{}", code.to_ascii_uppercase()));
+            }
+        };
+        Some(format!("{code}-{region}"))
+    }
+}
+
+/// Split `de-AT` or `zh_Hant_TW` after the language.
+fn split_locale(s: &str) -> Option<(String, &str)> {
+    let (code, rest) = s.split_once(['-', '_'])?;
+    let is_code = matches!(code.len(), 2 | 3) && code.chars().all(|c| c.is_ascii_alphabetic());
+    let is_part =
+        |p: &str| matches!(p.len(), 2..=4) && p.chars().all(|c| c.is_ascii_alphanumeric());
+    (is_code && rest.split(['-', '_']).all(is_part)).then(|| (code.to_ascii_lowercase(), rest))
 }
 
 impl From<&str> for Language {
@@ -383,10 +435,16 @@ pub enum PromptStyle {
 /// LLMTranslator: `temperature=0.3`, `max_tokens=4000`, 60 s timeout.
 #[derive(Debug, Clone)]
 pub struct TranslateOptions {
-    /// Sampling temperature (0.0..1.0). Ignored by NMT backends.
+    /// Sampling temperature (0.0..1.0). Ignored by NMT backends, by Ollama and
+    /// by Anthropic, whose current models reject it.
     pub temperature: f32,
-    /// Maximum tokens the model may emit.
+    /// Maximum tokens the model may emit. A translation that reaches it is an
+    /// error. Ignored by Ollama; at least 16 000 for Anthropic.
     pub max_tokens: u32,
+    /// How often to try again if the server is busy or limits the rate, waiting
+    /// 1, 2, 4 … seconds or as long as it asks for. A provider with another one
+    /// after it in the chain gets at most 2.
+    pub retries: u32,
     /// Prompt style for LLM-backed providers. NMT backends ignore this.
     pub prompt_style: PromptStyle,
 }
@@ -397,6 +455,33 @@ impl Default for TranslateOptions {
             prompt_style: PromptStyle::default(),
             temperature: 0.3,
             max_tokens: 4000,
+            retries: 6,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Language;
+
+    #[test]
+    fn locales() {
+        for (s, locale) in [
+            ("German", "de-DE"),
+            ("en", "en-US"),
+            ("français", "fr-FR"),
+            ("Norwegian", "nb-NO"),
+            ("de-AT", "de-AT"),
+            ("pt_PT", "pt-PT"),
+            ("zh-Hant-TW", "zh-Hant-TW"),
+        ] {
+            assert_eq!(Language::locale(s).as_deref(), Some(locale), "{s}");
+        }
+        for s in ["Klingon", "Swiss German", "Serbo-Croatian", "", "xx", "-"] {
+            assert_eq!(Language::locale(s), None, "{s}");
+        }
+        let austrian = Language::parse("de_AT");
+        assert_eq!((&*austrian.name, &*austrian.code), ("German (de-AT)", "de"));
+        assert_eq!(Language::parse("Serbo-Croatian").code, "Serbo-Croatian");
     }
 }

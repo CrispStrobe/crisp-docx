@@ -52,9 +52,10 @@ bytes. Out-of-scope for now (deliberate, see [PLAN.md](PLAN.md) phase E+):
 - **SimAlign-style transformer alignment** was previously listed under
   "huge mature Python ecosystems" — but with the addition of
   `crispembed_encode_tokens` to [CrispEmbed](https://github.com/CrispStrobe/CrispEmbed)
-  the Rust ecosystem now has a working encoder. The aligner algorithm
-  itself (argmax + intersection + itermax) is pure linear algebra and
-  is now ported in [`crisp-docx-align`](crates/crisp-docx-align/).
+  the Rust ecosystem now has a working encoder. The first version here
+  used its own argmax / intersection / greedy extraction; since December
+  2026 [`crisp-docx-align`](crates/crisp-docx-align/) calls CrispEmbed's
+  `align_words`, a port of the original SimAlign and awesome-align.
   Live-tested against `paraphrase-multilingual-MiniLM-L12-v2` on
   en↔de sentence pairs; produces transformer-grade word alignments
   with no Python runtime. See the row below.
@@ -118,8 +119,8 @@ in PLAN.md.
 
 | Python primitive | Lines | Rust equivalent | Status | Parity criterion |
 |---|---|---|---|---|
-| `SimAlignAligner` (Python, depends on transformers + simalign) | ~30 | `crisp-docx-align` crate (`align_texts`, `Strategy::{Intersection, Itermax}`) | ✅ | Pure-Rust SimAlign argmax+intersection / itermax over per-token embeddings from CrispEmbed's `encode_tokens` API. Verified live against `paraphrase-multilingual-MiniLM-L12-v2`: `dog↔Hund` 0.99, `classical↔klassischen`, `final↔letzte`, `religious↔religiösen`, `matters↔Fragen`. 12 algorithm-layer unit tests + live smoke example. |
-| `AwesomeAlignAligner` | ~70 | (same primitive — different model) | 🟡 | Same algorithm; just point at an mBERT GGUF in CrispEmbed's registry when those land. No new code needed. |
+| `SimAlignAligner` (Python, depends on transformers + simalign) | ~30 | `crisp-docx-align::align_texts` with `WordAlignMethod::SimAlign` | ✅ | CrispEmbed's `align_words`, which returns the same links as the original SimAlign on every pair compared there. Default for general encoders such as `paraphrase-multilingual-MiniLM-L12-v2`. Live smoke example. |
+| `AwesomeAlignAligner` | ~70 | `crisp-docx-align::align_texts` with `WordAlignMethod::Awesome` | ✅ | CrispEmbed's `align_words`; same links as the original on 1,726 of 1,727 sentence pairs. Default for GGUFs converted with `--word-align awesome`. No converted file is published yet. |
 | `FastAlignAligner` (subprocess to fast_align C binary) | ~80 | n/a — superseded | 🚫 | Statistical IBM-2 aligner. Lower quality than the transformer aligner that's now available; no need to port. |
 | `HeuristicAligner` (length-ratio fallback) | ~20 | not yet | ⏳ | Trivial to port. Defer until a real consumer asks. |
 | `LindatAligner` (HTTP API call) | ~40 | n/a | 🚫 | Online aligner; orthogonal to the offline path. |
@@ -128,7 +129,7 @@ in PLAN.md.
 | `LLMTranslator` (OpenAI / Anthropic / Ollama / Groq HTTP clients) | ~300 | `crisp-docx-llm` crate (`LlmTranslator` + 4 providers) | ✅ | Full port. reqwest + tokio + async-trait. Provider trait abstraction lets the fallback chain mix any subset. 16 unit tests (incl. wiremock-driven wire-format tests for all 4 providers and the fallback path) + 4 env-gated live tests against real APIs. |
 | `UltimateDocumentTranslator` (orchestrator) | ~580 | `crisp-translate-cli` binary (`crisp-translate`) | ✅ | End-to-end docx-to-docx translation with `--provider`/`--model`/`--source-lang`/`--target-lang`/`--dry-run`/`--concurrency`. v0.2 format preservation under `--features align`: live-verified on Vielfalt cs15.docx (May 2026) — 61/61 paragraphs translated via Nebius, paragraph order preserved (after fixing a `buffer_unordered` ordering bug surfaced by this test), all 64 source italic runs and 44 bold runs carried through translation via SimAlign + CrispEmbed. Offline NMT via CrispASR under `--features nmt`. Features split: `align` (CrispEmbed only) / `nmt` (CrispASR only) / `full` (both) so users can pick the build cost they need. |
 | `paragraph_runs::{extract,replace}_paragraphs` (run-level IO) | n/a | `crisp-docx-core::{extract,replace}_paragraph_runs` | ✅ | New core module. `ParagraphInfo` carries verbatim pPr bytes, an ordered Vec<Run> with each run's text + verbatim rPr bytes + captured footnote refs, plus leading bookmark starts and trailing bookmark ends. 8 unit tests including round-trip on bold/italic mix, footnote-ref preservation, multi-paragraph. |
-| `transfer_format_via_words` (alignment → runs bridge) | n/a | `crisp-docx-align::transfer_format_via_words` + `translate_runs` (feature-gated) | ✅ | Generic `<F: Clone + PartialEq>` over format-ids — caller decides what F is (raw rPr bytes, an enum, anything). Algorithm: tag every source char with its run index, find majority-run per source word, map to target via `word_edges`, fill unaligned target words via left-then-right scan or `default_format`. Adjacent same-format target runs merge. 6 unit tests covering single-run passthrough, mid-paragraph bold, neighbour-inheritance, default-format fallback, run merging, whitespace attachment. End-to-end convenience `translate_runs(model, src_runs, translated_text, strategy)` calls `align_texts` then `transfer_format_via_words`. |
+| `transfer_format_via_words` (alignment → runs bridge) | n/a | `crisp-docx-align::transfer_format_via_words` + `translate_runs` (feature-gated) | ✅ | Generic `<F: Clone + PartialEq>` over format-ids — caller decides what F is (raw rPr bytes, an enum, anything). Algorithm: tag every source char with its run index, find majority-run per source word, map to target via `word_edges`, fill unaligned target words via left-then-right scan, `default_format` or the longest source run's format. Words are split at Unicode word boundaries, as `align_texts` does. Adjacent same-format target runs merge. 8 unit tests covering single-run passthrough, mid-paragraph bold, neighbour-inheritance, default-format fallback, run merging, whitespace attachment, punctuation, and that no text is lost. End-to-end convenience `translate_runs(model, src_runs, translated_text, options, default_format)` calls `align_texts` then `transfer_format_via_words`. |
 
 ## format_transplant.py
 

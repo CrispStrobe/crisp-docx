@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    build_translation_prompt, Language, ModelInfo, Provider, ProviderConfig, TranslateOptions,
+    build_translation_prompt, http, Language, ModelInfo, Provider, ProviderConfig, TranslateOptions,
 };
 use crate::Error;
 
@@ -29,13 +29,7 @@ impl AnthropicProvider {
             .api_key
             .ok_or_else(|| Error::Config("anthropic requires api_key".into()))?;
         let base_url = cfg.base_url.unwrap_or_else(|| DEFAULT_BASE.to_string());
-        let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(120))
-            .build()
-            .map_err(|e| Error::Http {
-                provider: "anthropic",
-                source: e,
-            })?;
+        let http = http::client("anthropic")?;
         Ok(Self {
             api_key,
             model: cfg.model,
@@ -49,7 +43,6 @@ impl AnthropicProvider {
 struct MessagesRequest<'a> {
     model: &'a str,
     messages: Vec<Message<'a>>,
-    temperature: f32,
     max_tokens: u32,
 }
 
@@ -62,6 +55,8 @@ struct Message<'a> {
 #[derive(Deserialize)]
 struct MessagesResponse {
     content: Vec<ContentBlock>,
+    #[serde(default)]
+    stop_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -93,34 +88,24 @@ impl Provider for AnthropicProvider {
                 role: "user",
                 content: &prompt,
             }],
-            temperature: opts.temperature,
-            max_tokens: opts.max_tokens,
+            // The thinking of current models counts as well.
+            max_tokens: opts.max_tokens.max(16_000),
         };
-        let resp = self
+        let request = self
             .http
             .post(&url)
             .header("x-api-key", &self.api_key)
             .header("anthropic-version", API_VERSION)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| Error::Http {
-                provider: "anthropic",
-                source: e,
-            })?;
-        let status = resp.status();
-        let bytes = resp.bytes().await.map_err(|e| Error::Http {
-            provider: "anthropic",
-            source: e,
-        })?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                provider: "anthropic",
-                status: status.as_u16(),
-                body: truncate(String::from_utf8_lossy(&bytes).into_owned(), 400),
-            });
-        }
+            .json(&body);
+        let bytes = http::send("anthropic", request, opts.retries).await?;
         let parsed: MessagesResponse = serde_json::from_slice(&bytes)?;
+        match parsed.stop_reason.as_deref() {
+            Some("max_tokens" | "model_context_window_exceeded") => {
+                return Err(Error::Truncated("anthropic"))
+            }
+            Some("refusal") => return Err(Error::Refused("anthropic")),
+            _ => {}
+        }
         let text = parsed
             .content
             .into_iter()
@@ -135,30 +120,13 @@ impl Provider for AnthropicProvider {
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>, Error> {
         let url = format!("{}/models", self.base_url);
-        let resp = self
+        let request = self
             .http
             .get(&url)
             .header("x-api-key", &self.api_key)
-            .header("anthropic-version", API_VERSION)
-            .send()
-            .await
-            .map_err(|e| Error::Http {
-                provider: "anthropic",
-                source: e,
-            })?;
-        let status = resp.status();
-        let text = resp.text().await.map_err(|e| Error::Http {
-            provider: "anthropic",
-            source: e,
-        })?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                provider: "anthropic",
-                status: status.as_u16(),
-                body: truncate(text, 400),
-            });
-        }
-        let v: Value = serde_json::from_str(&text)?;
+            .header("anthropic-version", API_VERSION);
+        let text = http::send("anthropic", request, http::FEW_RETRIES).await?;
+        let v: Value = serde_json::from_slice(&text)?;
         let arr = v
             .get("data")
             .and_then(|d| d.as_array())
@@ -192,16 +160,5 @@ impl Provider for AnthropicProvider {
             });
         }
         Ok(out)
-    }
-}
-
-fn truncate(s: String, n: usize) -> String {
-    if s.len() <= n {
-        s
-    } else {
-        let mut t = s;
-        t.truncate(n);
-        t.push('…');
-        t
     }
 }

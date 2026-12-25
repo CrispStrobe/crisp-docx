@@ -36,6 +36,18 @@ pub enum Error {
         reason: String,
     },
 
+    /// The answer reached the token limit, so its end is missing.
+    #[error("{0} cut off the translation at the token limit")]
+    Truncated(&'static str),
+
+    /// The model or its safety filter declined to translate the text.
+    #[error("{0} declined to translate the text")]
+    Refused(&'static str),
+
+    /// The answer has no text although the source does.
+    #[error("{0} returned an empty translation")]
+    Empty(&'static str),
+
     /// Caller asked for translation but no providers were configured.
     #[error("no providers configured — call add_provider() first")]
     NoProviders,
@@ -44,8 +56,8 @@ pub enum Error {
     /// up here for convenience.
     #[error("all providers failed; last error: {last}")]
     AllProvidersFailed {
-        /// Stringified last error from the chain.
-        last: String,
+        /// Last error from the chain.
+        last: Box<Error>,
     },
 
     /// Configuration was missing a required field.
@@ -59,4 +71,16 @@ pub enum Error {
     /// Generic I/O (rare; some providers need filesystem-y things).
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+}
+
+impl Error {
+    /// Whether the error is about this one text, so that others may still work.
+    /// Otherwise it is about the service: no connection, no quota, a wrong key.
+    pub fn is_about_text(&self) -> bool {
+        match self {
+            Error::Truncated(_) | Error::Refused(_) | Error::Empty(_) => true,
+            Error::AllProvidersFailed { last } => last.is_about_text(),
+            _ => false,
+        }
+    }
 }

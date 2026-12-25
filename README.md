@@ -18,8 +18,8 @@ translation pipeline — all Rust, all offline-capable.
 │      └──────────────────┘                                        │
 │                                ┌──────────────────┐              │
 │                                │ crisp-docx-align │ → re-map     │
-│                                │  • SimAlign via  │   bold/italic│
-│                                │    CrispEmbed    │   spans      │
+│                                │  • awesome-align,│   bold/italic│
+│                                │    SimAlign      │   spans      │
 │                                └──────────────────┘              │
 │                                                                  │
 └─ Translated Word document ───────────────────────────────────────┘
@@ -28,7 +28,7 @@ translation pipeline — all Rust, all offline-capable.
 Sister project to:
 - [`CrispStrobe/CrispTranslator`](https://github.com/CrispStrobe/CrispTranslator) — Python ancestor; this Rust port has feature parity with most of its OOXML primitives. See [`PARITY.md`](./PARITY.md).
 - [`CrispStrobe/CrispSorter`](https://github.com/CrispStrobe/CrispSorter) — Tauri 2 desktop app; consumes the workspace crates directly and exposes a "Translate" UI tab.
-- [`CrispStrobe/CrispEmbed`](https://github.com/CrispStrobe/CrispEmbed) — ggml-based multilingual encoder; provides token embeddings for `crisp-docx-align`.
+- [`CrispStrobe/CrispEmbed`](https://github.com/CrispStrobe/CrispEmbed) — ggml-based multilingual encoder; provides word alignment for `crisp-docx-align`.
 - [`CrispStrobe/CrispASR`](https://github.com/CrispStrobe/CrispASR) — ggml-based ASR + NMT engine; provides the offline m2m100 / wmt21 / madlad / gemma4-e2b backends for `crisp-docx-llm`.
 
 ## Workspace layout
@@ -39,7 +39,7 @@ Sister project to:
 | `crates/crisp-docx-cli` | `crisp-docx` binary — clap-driven CLI over `core`. | seconds |
 | `crates/crisp-docx-py` | PyO3 bindings → `pip install`-able wheel. | seconds |
 | `crates/crisp-docx-llm` | Async LLM HTTP clients (12 providers) + optional offline NMT (CrispASR). | seconds (default) / minutes (with `nmt`) |
-| `crates/crisp-docx-align` | SimAlign transformer-grade word aligner (argmax / intersection / itermax). | seconds (default) / minutes (with `crispembed`) |
+| `crates/crisp-docx-align` | Word aligner (awesome-align and SimAlign through CrispEmbed) and format transfer. | seconds (default) / minutes (with `crispembed`) |
 | `crates/crisp-translate-cli` | `crisp-translate` binary — full docx-to-docx translation pipeline. | seconds (default) / minutes (with `align`) |
 
 ## OOXML operations covered
@@ -217,9 +217,32 @@ crisp-translate input.docx -o out.docx \
     --provider groq
 ```
 
-Provider auto-pick scans `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
-`GROQ_API_KEY`, etc. in cost / latency order if `--provider` is omitted.
+Without `--provider`, every provider whose API key is set is used, in this order:
+Groq, Cerebras, OpenAI, Anthropic, Together, OpenRouter, Nebius, Scaleway, Mistral,
+Poe, Google. The later ones only get what the earlier ones fail at. A local Ollama
+has to be named.
 `--concurrency 4` (default) translates four paragraphs in parallel.
+
+Rate limits, overload and lost connections are retried for up to about a minute,
+or as long as the server asks for, before a paragraph counts as failed. With
+several providers the next one takes over sooner. An answer that is cut off at
+the token limit, refused or empty also counts as failed. A failed paragraph keeps
+its source text. After five failures in a row that are not about the text itself, the
+rest is not tried.
+
+Finished translations are saved in `out.docx.progress.jsonl` during the run. If the
+run is interrupted or incomplete, run the same command again, also with another
+provider: only what is missing is translated. The file is deleted when all is done.
+
+The translated text is marked as the target language, so that Word checks its spelling
+and hyphenates by the right rules. Text marked as a third language keeps its mark. Choose
+a variant with `--target-lang de-AT`, or with `--target-locale de-CH` if the language has
+a name such as "Swiss German". For Arabic, Hebrew and other right-to-left languages the
+direction of the paragraphs is not changed.
+
+Exit codes: 0 done, 1 error and no output (also if nothing could
+be translated), 2 wrong arguments, 3 output written but some paragraphs are not
+translated.
 
 ### Document translation (offline NMT, no network)
 
@@ -260,6 +283,14 @@ cargo build --release -p crisp-translate-cli --features full
 ```
 
 `--preserve-formatting` keeps intra-paragraph bold / italic spans across the translation by aligning source and target words via a multilingual encoder, then redistributing the source runs' `<w:rPr>` onto the matching target text.
+
+What is not text is kept with and without that flag: hyperlinks, images, footnote, endnote and comment marks, formulas, fields such as page references, page breaks, bookmarks, content controls, tabs and tracked changes move to the matching place in the translation. Without the flag that place is an estimate from names, numbers, sentence ends and word counts, so a link or note mark can sit a few words off, and each paragraph is formatted evenly. If the translation has no counterpart for a field, the field keeps its old text. Paragraphs without words are not sent to the model.
+
+The main text, tables, text boxes, footnotes, endnotes, headers and footers are translated. Comments stay in the source language.
+
+`--align-model` takes two kinds of GGUF. A word aligner made from `awesome-align-with-co` places formatting best; [CrispEmbed's guide](https://github.com/CrispStrobe/CrispEmbed/blob/main/docs/word-alignment.md) shows how to convert it. General multilingual encoders such as the MiniLM above work without conversion. `granite-embedding-97m-multilingual-r2` works too, but placed formatting slightly worse than MiniLM in our test. Decoder models do not work here.
+
+On 469 French-English and Romanian-English sentences with one formatted span each, the character-level F1 of the formatted span was 81 with awesome-align and 77 with MiniLM. The previous aligner reached 70 with MiniLM.
 
 ### Python bindings
 

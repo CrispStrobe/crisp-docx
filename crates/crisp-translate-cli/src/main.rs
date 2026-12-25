@@ -1,35 +1,53 @@
-//! `crisp-translate` — translate every paragraph of a .docx with an LLM,
-//! preserving paragraph styles, sections, footnote references, and the
-//! blueprint's run-formatting where it can.
-//!
-//! Architecture:
+//! `crisp-translate` — translate every paragraph of a .docx with an LLM or an
+//! offline model and keep everything that is not text.
 //!
 //!     input.docx
 //!       │
-//!       ├─ crisp-docx-core::extract_paragraphs       (read XML, grab w:t text)
+//!       ├─ crisp_docx_core::Story::texts        text of every paragraph, also in
+//!       │     notes, headers and footers
 //!       │
-//!       ├─ crisp-docx-llm::LlmTranslator             (translate each text)
-//!       │     • OpenAI / Anthropic / Ollama / Groq
-//!       │     • fallback chain
+//!       ├─ crisp-docx-llm::LlmTranslator        translate each text
+//!       │     (cloud or local providers, fallback chain)
 //!       │
-//!       └─ crisp-docx-core::replace_paragraph_text   (write XML back)
+//!       ├─ crisp-docx-align                     which words belong together
+//!       │     (a model with --preserve-formatting, else an estimate)
+//!       │
+//!       └─ crisp_docx_core::Story::translate    write it back
 //!     output.docx
 //!
-//! Current scope: text-only paragraph translation with paragraph-style
-//! preservation. Intra-paragraph run formatting (bold/italic span
-//! boundaries) is preserved structurally but not realigned to the new
-//! word order — that's the next phase, where `crisp-docx-align` slots in
-//! as a mapper from source-token positions to target-token positions.
+//! Links, images, note marks, fields and so on move to the matching place in the
+//! new text. Bold, italic and other formatting of single words is only carried
+//! over with `--preserve-formatting`; without it, a paragraph is formatted evenly.
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
 
-use crisp_docx_llm::{LlmTranslator, ProviderConfig, ProviderKind};
+use crisp_docx_align::{estimate_links, word_ranges};
+use crisp_docx_core::ns::PART_DOCUMENT;
+use crisp_docx_core::{Story, Translation, WordLinks};
+use crisp_docx_llm::{Language, LlmTranslator, ProviderConfig, ProviderKind};
+
+mod progress;
+use progress::Progress;
+
+/// Exit code if the output was written but some paragraphs are not translated.
+const EXIT_INCOMPLETE: u8 = 3;
+
+/// Stop after so many failures in a row that are not about the texts.
+const HOPELESS: usize = 5;
 
 #[derive(Parser)]
-#[command(name = "crisp-translate", about, version)]
+#[command(
+    name = "crisp-translate",
+    about,
+    version,
+    after_help = "Exit codes: 0 done, 1 error and no output, 2 wrong arguments, \
+                  3 output written but some paragraphs are not translated"
+)]
 struct Cli {
     /// Input .docx path.
     input: PathBuf,
@@ -42,14 +60,21 @@ struct Cli {
     #[arg(long, default_value = "English")]
     source_lang: String,
 
-    /// Target language name.
+    /// Target language: a name, or a code such as `de` or `de-AT`.
     #[arg(long)]
     target_lang: String,
 
+    /// Language tag for the translated text, such as `de-AT`, by which Word
+    /// checks the spelling and hyphenates. By default it follows from
+    /// `--target-lang`.
+    #[arg(long, value_name = "TAG")]
+    target_locale: Option<String>,
+
     /// LLM provider. Multiple `--provider` flags chain as fallbacks
-    /// (first one tried first). When omitted, the binary picks the
-    /// first provider whose API key env var is set, in the order
-    /// openai → anthropic → groq → ollama.
+    /// (first one tried first). When omitted, all providers whose API key
+    /// env var is set are chained, in the order groq, cerebras, openai,
+    /// anthropic, together, openrouter, nebius, scaleway, mistral, poe,
+    /// google. A local Ollama has to be named.
     #[arg(long, value_enum)]
     provider: Vec<ProviderKindArg>,
 
@@ -86,7 +111,8 @@ struct Cli {
     #[arg(long)]
     preserve_formatting: bool,
 
-    /// Path to a multilingual encoder GGUF (e.g.
+    /// Path to a word aligner GGUF (awesome-align-with-co) or a general
+    /// multilingual encoder GGUF (e.g.
     /// paraphrase-multilingual-MiniLM-L12-v2.gguf). Used only when
     /// `--preserve-formatting` is set.
     #[cfg(feature = "align")]
@@ -136,7 +162,7 @@ impl From<ProviderKindArg> for ProviderKind {
 }
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
-async fn main() -> Result<()> {
+async fn main() -> Result<ExitCode> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
@@ -153,8 +179,22 @@ async fn main() -> Result<()> {
     // ── Step 1: open the package and extract paragraphs ───────────────
     let mut pkg = crisp_docx_core::open(&cli.input)
         .with_context(|| format!("opening {}", cli.input.display()))?;
-    let paragraphs = crisp_docx_core::extract_paragraph_texts(&pkg)
-        .context("extracting paragraphs from word/document.xml")?;
+    let mut stories: Vec<Story> = Vec::new();
+    let mut paragraphs: Vec<String> = Vec::new();
+    // Name of each paragraph for messages: "12", "footnotes.xml 3".
+    let mut names: Vec<String> = Vec::new();
+    for part in Story::parts(&pkg).context("reading the parts of the document")? {
+        let story =
+            Story::open(&pkg, &part).with_context(|| format!("reading paragraphs from {part}"))?;
+        let texts = story.texts();
+        names.extend((0..texts.len()).map(|i| match part.strip_prefix("word/") {
+            _ if part == PART_DOCUMENT => format!("{i:03}"),
+            Some(file) => format!("{file} {i:03}"),
+            None => format!("{part} {i:03}"),
+        }));
+        paragraphs.extend(texts);
+        stories.push(story);
+    }
     info!(
         "extracted {} paragraph(s) from {}",
         paragraphs.len(),
@@ -162,10 +202,10 @@ async fn main() -> Result<()> {
     );
 
     if cli.dry_run {
-        for (i, t) in paragraphs.iter().enumerate() {
-            println!("[{i:03}] {t}");
+        for (name, t) in names.iter().zip(&paragraphs) {
+            println!("[{name}] {t}");
         }
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
 
     // ── Step 2: build the LLM translator ──────────────────────────────
@@ -176,7 +216,7 @@ async fn main() -> Result<()> {
     if chosen.is_empty() {
         anyhow::bail!(
             "no providers — set OPENAI_API_KEY / ANTHROPIC_API_KEY / GROQ_API_KEY \
-             or run a local Ollama, or pass --provider ..."
+             or pass --provider ollama for a local Ollama"
         );
     }
 
@@ -189,231 +229,219 @@ async fn main() -> Result<()> {
     }
     info!("translator chain: {:?}", translator.provider_names());
 
-    // ── Step 3: translate ─────────────────────────────────────────────
-    let translations = translate_with_concurrency(
-        &translator,
-        &paragraphs,
-        &cli.source_lang,
-        &cli.target_lang,
-        cli.concurrency,
-        cli.quiet,
-    )
-    .await?;
+    // Before the translations, which take time and may cost money.
+    #[cfg(feature = "align")]
+    let mut aligner = if cli.preserve_formatting {
+        Some(open_aligner(cli.align_model.as_deref())?)
+    } else {
+        None
+    };
 
+    // ── Step 3: translate ─────────────────────────────────────────────
+    // Paragraphs without words, such as an image or a page break, stay as they
+    // are. A model that gets an empty text answers with something of its own.
+    let with_words: Vec<usize> = (0..paragraphs.len())
+        .filter(|&i| paragraphs[i].contains(char::is_alphanumeric))
+        .collect();
+    // Send equal texts once. Word stores text boxes twice, for old versions.
+    let mut seen = HashSet::new();
+    let mut texts: Vec<&str> = with_words.iter().map(|&i| paragraphs[i].trim()).collect();
+    texts.retain(|text| seen.insert(*text));
+
+    let progress = Progress::open(&cli.output, &cli.source_lang, &cli.target_lang)?;
+    texts.retain(|text| progress.get(text).is_none());
+    if progress.len() > 0 {
+        info!(
+            "continuing with {} translation(s) from {}",
+            progress.len(),
+            progress.path().display()
+        );
+    }
+    // Keeping the word order helps the aligner but makes the text worse.
+    #[cfg(feature = "align")]
+    let keep_order = aligner.is_some();
+    #[cfg(not(feature = "align"))]
+    let keep_order = false;
+    let (progress, errors) = translate_all(&translator, &texts, progress, keep_order, &cli).await?;
+
+    let mut translations: Vec<Option<Translation>> = vec![None; paragraphs.len()];
     let mut succeeded = 0;
-    for r in &translations {
-        if r.is_ok() {
-            succeeded += 1;
+    for &i in &with_words {
+        let name = &names[i];
+        let text = paragraphs[i].trim();
+        let Some(text) = progress.get(text).map(str::to_string) else {
+            if let Some(e) = errors.get(text) {
+                eprintln!(
+                    "warning: paragraph {name}: not translated, keeping the source text: {e}"
+                );
+            }
+            continue;
+        };
+        succeeded += 1;
+        let source = &paragraphs[i];
+
+        #[allow(unused_mut)]
+        let mut links = estimate_links(source, &text);
+        #[allow(unused_mut)]
+        let mut run_formatting = false;
+        #[cfg(feature = "align")]
+        if let Some(model) = aligner.as_mut() {
+            if let Some(aligned) = align_words(model, name, source, &text) {
+                links = aligned;
+                run_formatting = true;
+            }
         }
+        translations[i] = Some(Translation {
+            words: WordLinks {
+                src_words: word_ranges(source),
+                tgt_words: word_ranges(&text),
+                links,
+            },
+            text,
+            run_formatting,
+        });
     }
     info!(
-        "{}/{} paragraph(s) translated successfully",
-        succeeded,
-        translations.len()
+        "{succeeded}/{} paragraph(s) translated successfully",
+        with_words.len()
     );
+    let failed = with_words.len() - succeeded;
 
     // ── Step 4: write back ────────────────────────────────────────────
-    //
-    // Two paths:
-    //
-    //   - v0.2 path (`--preserve-formatting`): switch to run-level
-    //     extract+replace and use the alignment-driven format-transfer
-    //     to redistribute the original runs' rPr onto the translated
-    //     text. Preserves bold / italic / rStyle spans across the
-    //     translation.
-    //
-    //   - v0.1 path (default): paragraph-level text-only round-trip —
-    //     loses intra-paragraph formatting (collapsed to one run) but
-    //     keeps pStyle, sections, bookmarks, footnote refs.
-
-    #[cfg(feature = "align")]
-    if cli.preserve_formatting {
-        write_back_preserving_formatting(&mut pkg, &cli, &paragraphs, &translations)
-            .context("write-back with format preservation")?;
-        crisp_docx_core::save(&pkg, &cli.output)
-            .with_context(|| format!("saving to {}", cli.output.display()))?;
-        info!("wrote {}", cli.output.display());
-        return Ok(());
-    }
-
-    let mut new_texts: Vec<String> = Vec::with_capacity(translations.len());
-    for (orig, t) in paragraphs.iter().zip(translations.iter()) {
-        match t {
-            Ok(v) => new_texts.push(v.clone()),
-            Err(_) => new_texts.push(orig.clone()),
+    let mut rest = translations.as_slice();
+    for story in &mut stories {
+        let (own, others) = rest.split_at(story.texts().len());
+        rest = others;
+        if own.iter().all(Option::is_none) {
+            continue;
         }
+        story
+            .translate(own)
+            .with_context(|| format!("writing the translation into {}", story.part()))?;
+        story.save(&mut pkg);
     }
-    crisp_docx_core::replace_paragraph_texts(&mut pkg, &new_texts)
-        .context("rewriting paragraph texts")?;
+    let locale = cli.target_locale.clone();
+    match locale.or_else(|| Language::locale(&cli.target_lang)) {
+        Some(to) => {
+            let from = Language::locale(&cli.source_lang);
+            crisp_docx_core::set_language(&mut pkg, from.as_deref(), &to)
+                .context("marking the text as the target language")?;
+        }
+        None => eprintln!(
+            "warning: Word will check the spelling as before the translation, because the \
+             language tag of {:?} is not known. Set it with --target-locale, e.g. de-AT",
+            cli.target_lang
+        ),
+    }
     crisp_docx_core::save(&pkg, &cli.output)
         .with_context(|| format!("saving to {}", cli.output.display()))?;
     info!("wrote {}", cli.output.display());
 
-    Ok(())
-}
-
-#[cfg(feature = "align")]
-fn write_back_preserving_formatting(
-    pkg: &mut crisp_docx_core::Package,
-    cli: &Cli,
-    src_texts: &[String],
-    translations: &[Result<String, crisp_docx_llm::Error>],
-) -> Result<()> {
-    use crisp_docx_align::align_texts;
-    use crisp_docx_align::{transfer_format_via_words, SourceRun, Strategy};
-    use crisp_docx_core::{ParagraphInfo, Run as CoreRun};
-    use crispembed::CrispEmbed;
-
-    let model_path = cli
-        .align_model
-        .as_deref()
-        .context("--preserve-formatting requires --align-model <path-to-gguf>")?;
-    let mut model = CrispEmbed::new(
-        model_path.to_str().context("non-UTF-8 align-model path")?,
-        4,
-    )
-    .map_err(anyhow::Error::msg)
-    .with_context(|| format!("loading align model {}", model_path.display()))?;
-
-    // Re-extract the runs so we have the source rPr per run.
-    let src_paragraphs = crisp_docx_core::extract_paragraph_runs(pkg)
-        .context("extracting paragraph runs from word/document.xml")?;
-    if src_paragraphs.len() != src_texts.len() {
-        anyhow::bail!(
-            "paragraph-count mismatch: text-extract found {} but run-extract found {}",
-            src_texts.len(),
-            src_paragraphs.len()
+    if failed > 0 {
+        eprintln!(
+            "warning: {failed} of {} paragraph(s) are not translated. Run the same command again \
+             to translate only these; the others are kept in {}",
+            with_words.len(),
+            progress.path().display()
         );
+        return Ok(ExitCode::from(EXIT_INCOMPLETE));
     }
-
-    let mut new_paragraphs: Vec<ParagraphInfo> = Vec::with_capacity(src_paragraphs.len());
-    for (i, info) in src_paragraphs.iter().enumerate() {
-        let translation = match translations.get(i) {
-            Some(Ok(t)) => t.as_str(),
-            _ => {
-                // Translation failed — keep the paragraph as-is.
-                new_paragraphs.push(info.clone());
-                continue;
-            }
-        };
-        let src_text = info.full_text();
-        if src_text.trim().is_empty() {
-            new_paragraphs.push(info.clone());
-            continue;
-        }
-
-        // Build SourceRun<Option<Vec<u8>>> from the OOXML runs. We treat
-        // each run's `rpr_xml` as the opaque format identifier.
-        let source_runs: Vec<SourceRun<Option<Vec<u8>>>> = info
-            .runs
-            .iter()
-            .map(|r| SourceRun {
-                text: r.text.clone(),
-                format_id: r.rpr_xml.clone(),
-            })
-            .collect();
-
-        let alignment = align_texts(
-            &mut model,
-            &src_text,
-            translation,
-            Strategy::Itermax { min_sim: 0.3 },
-        )
-        .with_context(|| format!("aligning paragraph {i}"))?;
-        let target_runs =
-            transfer_format_via_words(&source_runs, translation, &alignment.word_edges, None);
-
-        // Convert TargetRun<Option<Vec<u8>>> into core Run + carry
-        // footnote refs across by appending all of the source paragraph's
-        // refs to the FINAL target run (a coarse but deterministic
-        // placement; finer-grained anchor migration is a future
-        // improvement once we surface character offsets out of the
-        // aligner).
-        let mut footnote_refs_all: Vec<Vec<u8>> = info
-            .runs
-            .iter()
-            .flat_map(|r| r.footnote_refs.clone())
-            .collect();
-
-        let mut runs: Vec<CoreRun> = target_runs
-            .into_iter()
-            .map(|tr| CoreRun {
-                text: tr.text,
-                rpr_xml: tr.format_id,
-                footnote_refs: Vec::new(),
-            })
-            .collect();
-        if !footnote_refs_all.is_empty() {
-            if let Some(last) = runs.last_mut() {
-                last.footnote_refs.append(&mut footnote_refs_all);
-            } else {
-                runs.push(CoreRun {
-                    text: String::new(),
-                    rpr_xml: None,
-                    footnote_refs: footnote_refs_all,
-                });
-            }
-        }
-
-        new_paragraphs.push(ParagraphInfo {
-            ppr_xml: info.ppr_xml.clone(),
-            runs,
-            leading_bookmark_starts: info.leading_bookmark_starts.clone(),
-            trailing_bookmark_ends: info.trailing_bookmark_ends.clone(),
-        });
-    }
-
-    crisp_docx_core::replace_paragraph_runs(pkg, &new_paragraphs)
-        .context("rewriting paragraph runs")?;
-    Ok(())
+    progress.finish();
+    Ok(ExitCode::SUCCESS)
 }
 
-async fn translate_with_concurrency(
-    translator: &LlmTranslator,
-    texts: &[String],
-    src: &str,
-    tgt: &str,
-    concurrency: usize,
-    quiet: bool,
-) -> Result<Vec<Result<String, crisp_docx_llm::Error>>> {
-    use futures::stream::{self, StreamExt};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Instant;
+/// Load the alignment model and check that it can align words: some models,
+/// e.g. decoders, load but cannot.
+#[cfg(feature = "align")]
+fn open_aligner(path: Option<&std::path::Path>) -> Result<crispembed::CrispEmbed> {
+    use crisp_docx_align::{align_texts, WordAlignOptions};
 
-    // `buffered(N)` preserves input order — head-of-line blocking is
-    // fine here because all paragraphs take similar time. Using
-    // `buffer_unordered` here is a **bug**: the output vec ends up in
-    // completion order rather than paragraph order, and the caller
-    // zips it against the original paragraphs by index, scrambling
-    // the document.
-    let done = AtomicUsize::new(0);
+    let path = path.context("--preserve-formatting requires --align-model <path-to-gguf>")?;
+    let mut model =
+        crispembed::CrispEmbed::new(path.to_str().context("non-UTF-8 align-model path")?, 4)
+            .map_err(anyhow::Error::msg)
+            .with_context(|| format!("loading align model {}", path.display()))?;
+    align_texts(&mut model, "one", "one", &WordAlignOptions::default())
+        .with_context(|| format!("{} cannot align words", path.display()))?;
+    Ok(model)
+}
+
+/// Word links from the aligner; `None` if it finds none.
+#[cfg(feature = "align")]
+fn align_words(
+    model: &mut crispembed::CrispEmbed,
+    paragraph: &str,
+    source: &str,
+    translation: &str,
+) -> Option<Vec<(usize, usize)>> {
+    use crisp_docx_align::{align_texts, WordAlignOptions};
+
+    let problem = match align_texts(model, source, translation, &WordAlignOptions::default()) {
+        Ok(alignment) if !alignment.word_edges.is_empty() => return Some(alignment.word_edges),
+        Ok(_) => "no words match".to_string(),
+        Err(e) => e.to_string(),
+    };
+    eprintln!("warning: paragraph {paragraph}: formatting not carried over: {problem}");
+    None
+}
+
+/// Translate `texts` and add them to `progress`. Returns the errors by text; a
+/// text that was not tried has none.
+async fn translate_all<'a>(
+    translator: &LlmTranslator,
+    texts: &[&'a str],
+    mut progress: Progress,
+    keep_order: bool,
+    cli: &Cli,
+) -> Result<(Progress, HashMap<&'a str, crisp_docx_llm::Error>)> {
+    use futures::stream::{self, StreamExt};
+
+    let (src, tgt) = (&cli.source_lang, &cli.target_lang);
     let total = texts.len();
-    let started = Instant::now();
-    let outs: Vec<_> = stream::iter(texts.iter())
-        .map(|t| {
-            let done = &done;
-            async move {
-                let r = translator.translate_text(t, src, tgt).await;
-                let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-                if !quiet && (n % 5 == 0 || n == total) {
-                    let elapsed = started.elapsed().as_secs_f64().max(1e-3);
-                    let rate_per_s = n as f64 / elapsed;
-                    let rate_per_min = rate_per_s * 60.0;
-                    let remaining = total.saturating_sub(n);
-                    let eta = if rate_per_s > 1e-3 {
-                        (remaining as f64 / rate_per_s) as u64
-                    } else {
-                        0
-                    };
-                    eprintln!("  …{n}/{total}  {rate_per_min:.1} par/min  ETA {eta}s",);
-                }
-                r
-            }
+    let started = std::time::Instant::now();
+    let mut answers = stream::iter(texts)
+        .map(|&text| async move {
+            let answer = translator.translate_text_with(text, src, tgt, keep_order);
+            (text, answer.await)
         })
-        .buffered(concurrency.max(1))
-        .collect()
-        .await;
-    Ok(outs)
+        .buffer_unordered(cli.concurrency.max(1));
+
+    let mut errors = HashMap::new();
+    let mut failures_in_a_row = 0;
+    let mut n = 0;
+    while let Some((text, answer)) = answers.next().await {
+        n += 1;
+        match answer {
+            Ok(translation) => {
+                failures_in_a_row = 0;
+                progress.add(text, translation)?;
+            }
+            Err(e) => {
+                failures_in_a_row += usize::from(!e.is_about_text());
+                errors.insert(text, e);
+            }
+        }
+        if !cli.quiet && (n % 5 == 0 || n == total) {
+            let per_second = n as f64 / started.elapsed().as_secs_f64().max(1e-3);
+            let eta = ((total - n) as f64 / per_second) as u64;
+            eprintln!(
+                "  …{n}/{total}  {:.1} par/min  ETA {eta}s",
+                per_second * 60.0
+            );
+        }
+        if failures_in_a_row == HOPELESS && n < total {
+            eprintln!("warning: {HOPELESS} failures in a row, not trying the rest");
+            break;
+        }
+    }
+    drop(answers);
+    if progress.len() == 0 {
+        if let Some(e) = errors.into_values().next() {
+            anyhow::bail!("no paragraph could be translated, nothing written: {e}");
+        }
+        return Ok((progress, HashMap::new()));
+    }
+    Ok((progress, errors))
 }
 
 fn auto_pick_providers() -> Vec<ProviderKindArg> {
@@ -447,7 +475,7 @@ fn auto_pick_providers() -> Vec<ProviderKindArg> {
 fn build_provider_config(kind: ProviderKindArg, model: Option<String>) -> Result<ProviderConfig> {
     let (api_key_env, default_model): (Option<&str>, &str) = match kind {
         ProviderKindArg::Openai => (Some("OPENAI_API_KEY"), "gpt-4o-mini"),
-        ProviderKindArg::Anthropic => (Some("ANTHROPIC_API_KEY"), "claude-3-5-sonnet-20241022"),
+        ProviderKindArg::Anthropic => (Some("ANTHROPIC_API_KEY"), "claude-sonnet-5-6"),
         ProviderKindArg::Groq => (Some("GROQ_API_KEY"), "llama-3.3-70b-versatile"),
         ProviderKindArg::Ollama => (None, "llama3.2"),
         ProviderKindArg::Openrouter => (
@@ -508,6 +536,97 @@ impl ProviderKindName for ProviderKind {
             ProviderKind::Poe => "poe",
             ProviderKind::Google => "google",
             ProviderKind::Nmt => "nmt",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crisp_docx_align::{transfer_format_via_words, SourceRun};
+    use crisp_docx_core::Package;
+
+    fn package(body: &str) -> Package {
+        let mut zip = Package::new();
+        zip.set_part(
+            PART_DOCUMENT,
+            format!("<w:document><w:body>{body}</w:body></w:document>").into_bytes(),
+        );
+        zip
+    }
+
+    /// `Story` formats words by the same rules as `transfer_format_via_words`.
+    #[test]
+    fn run_formatting_agrees_with_the_align_crate() {
+        let mut state = 1u64;
+        let mut below = |n: usize| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as usize % n
+        };
+        for _ in 0..2000 {
+            let runs: Vec<SourceRun<String>> = (0..1 + below(5))
+                .map(|_| SourceRun {
+                    text: ["one two", "th", "ree. four ", " five"][below(4)].into(),
+                    format_id: ["b", "i", "u"][below(3)].into(),
+                })
+                .collect();
+            // `Story` takes neighbours with equal formatting as one.
+            if runs.windows(2).any(|r| r[0].format_id == r[1].format_id) {
+                continue;
+            }
+            let source: String = runs.iter().map(|r| r.text.as_str()).collect();
+            let target = ["eins zwei drei.", "vier", "fünf, sechs sieben acht"][below(3)];
+            let (src_words, tgt_words) = (word_ranges(&source), word_ranges(target));
+            let links: Vec<(usize, usize)> = (0..1 + below(5))
+                .map(|_| (below(src_words.len()), below(tgt_words.len())))
+                .collect();
+
+            let xml: String = runs
+                .iter()
+                .map(|r| {
+                    let (f, t) = (&r.format_id, &r.text);
+                    format!("<w:r><w:rPr><w:{f}/></w:rPr><w:t>{t}</w:t></w:r>")
+                })
+                .collect();
+            let mut pkg = package(&format!("<w:p>{xml}</w:p>"));
+            let mut story = Story::open(&pkg, PART_DOCUMENT).unwrap();
+            // White space at the ends is not the translation's business.
+            let (lead, trail) = source.split_once(source.trim()).unwrap();
+            let expected: String = transfer_format_via_words(&runs, target, &links, None)
+                .iter()
+                .map(|r| format!("<w:{}/>{}|", r.format_id, r.text))
+                .collect();
+            story
+                .translate(&[Some(Translation {
+                    text: target.into(),
+                    words: WordLinks {
+                        src_words,
+                        tgt_words,
+                        links,
+                    },
+                    run_formatting: true,
+                })])
+                .unwrap();
+            story.save(&mut pkg);
+            let xml = String::from_utf8(pkg.get_part(PART_DOCUMENT).unwrap().to_vec()).unwrap();
+            let got: String = xml
+                .split("<w:rPr>")
+                .skip(1)
+                .map(|r| {
+                    let (format, rest) = r.split_once("</w:rPr>").unwrap();
+                    let text = rest.split_once('>').unwrap().1.split_once('<').unwrap().0;
+                    format!("{format}{text}|")
+                })
+                .collect();
+            let got = got.strip_suffix('|').unwrap();
+            let got = got.strip_suffix(trail).unwrap().to_string() + "|";
+            assert_eq!(
+                got.replacen(&format!("/>{lead}"), "/>", 1),
+                expected,
+                "{source:?}"
+            );
         }
     }
 }

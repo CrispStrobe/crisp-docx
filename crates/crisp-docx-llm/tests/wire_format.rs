@@ -7,7 +7,7 @@
 //! return (sampled from their docs) so any future divergence in the
 //! response shape is caught immediately.
 
-use crisp_docx_llm::{LlmTranslator, ProviderConfig, ProviderKind};
+use crisp_docx_llm::{Error, LlmTranslator, ProviderConfig, ProviderKind};
 use serde_json::json;
 use wiremock::matchers::{body_partial_json, header, header_exists, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -66,7 +66,8 @@ async fn anthropic_request_shape_and_response_parsing() {
     let server = MockServer::start().await;
 
     // Anthropic Messages API: x-api-key header, anthropic-version header,
-    // POST /messages with {model, messages, temperature, max_tokens}.
+    // POST /messages with {model, messages, max_tokens}. Current models
+    // reject `temperature`.
     // Response: {content: [{type:"text", text:"..."}], ...}.
     Mock::given(method("POST"))
         .and(path("/messages"))
@@ -76,7 +77,7 @@ async fn anthropic_request_shape_and_response_parsing() {
             "id": "msg_01",
             "type": "message",
             "role": "assistant",
-            "model": "claude-3-5-sonnet-20241022",
+            "model": "claude-sonnet-5-6",
             "content": [{
                 "type": "text",
                 "text": "Hallo."
@@ -92,7 +93,7 @@ async fn anthropic_request_shape_and_response_parsing() {
         .add_provider(ProviderConfig {
             kind: ProviderKind::Anthropic,
             api_key: Some("test-key".into()),
-            model: "claude-3-5-sonnet-20241022".into(),
+            model: "claude-sonnet-5-6".into(),
             base_url: Some(server.uri()),
         })
         .unwrap();
@@ -102,6 +103,10 @@ async fn anthropic_request_shape_and_response_parsing() {
         .await
         .unwrap();
     assert_eq!(out, "Hallo.");
+    let sent: serde_json::Value = server.received_requests().await.unwrap()[0]
+        .body_json()
+        .unwrap();
+    assert!(sent.get("temperature").is_none());
 }
 
 #[tokio::test]
@@ -180,8 +185,12 @@ async fn falls_back_to_next_provider_on_5xx() {
     // First provider returns 500 — should be skipped silently.
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
-        .respond_with(ResponseTemplate::new(500).set_body_string("upstream error"))
-        .expect(1)
+        .respond_with(
+            ResponseTemplate::new(500)
+                .insert_header("retry-after", "0")
+                .set_body_string("upstream error"),
+        )
+        .expect(3) // two retries
         .mount(&server_a)
         .await;
 
@@ -222,7 +231,7 @@ async fn all_providers_failing_returns_combined_error() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
-        .respond_with(ResponseTemplate::new(503))
+        .respond_with(ResponseTemplate::new(503).insert_header("retry-after", "0"))
         .mount(&server)
         .await;
 
@@ -272,7 +281,10 @@ async fn malformed_response_surfaces_bad_response_error() {
     // Wrapped inside AllProvidersFailed since this is the chain's last error.
     match err {
         crisp_docx_llm::Error::AllProvidersFailed { last } => {
-            assert!(last.contains("malformed"), "expected malformed: {last}");
+            assert!(
+                last.to_string().contains("malformed"),
+                "expected malformed: {last}"
+            );
         }
         other => panic!("unexpected: {other:?}"),
     }
@@ -381,7 +393,7 @@ async fn list_models_anthropic_extracts_display_names() {
         .and(header_exists("x-api-key"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "data": [
-                {"id": "claude-3-5-sonnet-20241022", "display_name": "Claude 3.5 Sonnet"}
+                {"id": "claude-sonnet-5-6", "display_name": "Claude Sonnet 5.6"}
             ]
         })))
         .mount(&server)
@@ -390,14 +402,14 @@ async fn list_models_anthropic_extracts_display_names() {
         .add_provider(ProviderConfig {
             kind: ProviderKind::Anthropic,
             api_key: Some("k".into()),
-            model: "claude-3-5-sonnet-20241022".into(),
+            model: "claude-sonnet-5-6".into(),
             base_url: Some(server.uri()),
         })
         .unwrap();
     let models = translator.providers()[0].list_models().await.unwrap();
     assert_eq!(models.len(), 1);
-    assert_eq!(models[0].id, "claude-3-5-sonnet-20241022");
-    assert!(models[0].capabilities.contains("Claude 3.5 Sonnet"));
+    assert_eq!(models[0].id, "claude-sonnet-5-6");
+    assert!(models[0].capabilities.contains("Claude Sonnet 5.6"));
 }
 
 #[tokio::test]
@@ -427,4 +439,122 @@ async fn list_models_ollama_extracts_param_sizes() {
     assert!(models[0].capabilities.contains("3B"));
     assert_eq!(models[1].id, "qwen2.5:7b");
     assert!(models[1].capabilities.contains("? params"));
+}
+
+fn provider(kind: ProviderKind, server: &MockServer) -> ProviderConfig {
+    ProviderConfig {
+        kind,
+        api_key: Some("test-key".into()),
+        model: "m".into(),
+        base_url: Some(server.uri()),
+    }
+}
+
+async fn translate(kind: ProviderKind, server: &MockServer) -> Result<String, Error> {
+    let translator = LlmTranslator::new()
+        .add_provider(provider(kind, server))
+        .unwrap();
+    translator
+        .translate_text("Hello.", "English", "German")
+        .await
+}
+
+fn openai_answer(text: &str, finish_reason: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "choices": [{"message": {"content": text}, "finish_reason": finish_reason}]
+    }))
+}
+
+#[tokio::test]
+async fn rate_limits_and_overload_are_retried() {
+    let server = MockServer::start().await;
+    for status in [429, 529, 503] {
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(status).insert_header("retry-after", "0.01"))
+            .up_to_n_times(2)
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("POST"))
+        .respond_with(openai_answer("Hallo.", "stop"))
+        .mount(&server)
+        .await;
+    let out = translate(ProviderKind::OpenAi, &server).await.unwrap();
+    assert_eq!(out, "Hallo.");
+    assert_eq!(server.received_requests().await.unwrap().len(), 7);
+}
+
+#[tokio::test]
+async fn wrong_keys_and_used_up_quotas_are_not_retried() {
+    for (status, wait) in [(401, "0"), (400, "0"), (429, "3600")] {
+        let server = MockServer::start().await;
+        // The error text is long and not ASCII.
+        let answer = ResponseTemplate::new(status)
+            .insert_header("retry-after", wait)
+            .set_body_string("ü".repeat(500));
+        Mock::given(method("POST"))
+            .respond_with(answer)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let error = translate(ProviderKind::OpenAi, &server).await.unwrap_err();
+        assert!(error.to_string().contains(&status.to_string()), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn a_provider_with_a_fallback_gives_up_soon() {
+    let (busy, other) = (MockServer::start().await, MockServer::start().await);
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(503).insert_header("retry-after", "0"))
+        .expect(3)
+        .mount(&busy)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(openai_answer("Hallo.", "stop"))
+        .mount(&other)
+        .await;
+    let translator = LlmTranslator::new()
+        .add_provider(provider(ProviderKind::OpenAi, &busy))
+        .unwrap()
+        .add_provider(provider(ProviderKind::Groq, &other))
+        .unwrap();
+    let out = translator.translate_text("Hello.", "English", "German");
+    assert_eq!(out.await.unwrap(), "Hallo.");
+}
+
+#[tokio::test]
+async fn cut_off_refused_and_empty_answers_are_errors() {
+    let anthropic = |reason: &str| {
+        ResponseTemplate::new(200).set_body_json(json!({
+            "content": [{"type": "text", "text": "Hal"}], "stop_reason": reason
+        }))
+    };
+    let ollama = ResponseTemplate::new(200)
+        .set_body_json(json!({"response": "Hal", "done": true, "done_reason": "length"}));
+    let cases = [
+        (
+            ProviderKind::OpenAi,
+            openai_answer("Hal", "length"),
+            "cut off",
+        ),
+        (
+            ProviderKind::OpenAi,
+            openai_answer("", "content_filter"),
+            "declined",
+        ),
+        (ProviderKind::OpenAi, openai_answer(" ", "stop"), "empty"),
+        (ProviderKind::Anthropic, anthropic("max_tokens"), "cut off"),
+        (ProviderKind::Anthropic, anthropic("refusal"), "declined"),
+        (ProviderKind::Ollama, ollama, "cut off"),
+    ];
+    for (kind, answer, expected) in cases {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(answer)
+            .mount(&server)
+            .await;
+        let error = translate(kind, &server).await.unwrap_err();
+        assert!(error.to_string().contains(expected), "{kind:?}: {error}");
+    }
 }
