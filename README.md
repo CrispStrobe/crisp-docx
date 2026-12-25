@@ -290,8 +290,9 @@ version. Sentences that have not changed get their earlier translation back if e
 one of its own. A warning names paragraphs that have the same translation as before
 although the source has changed. An offline NMT model does not use the earlier version.
 
-Bold and other formatting is made anew from the source. If paragraphs were added to the
-translation or removed from it, the ids that Word gives to paragraphs show which belong
+In paragraphs that have not changed, words that someone made bold, italic, underlined,
+struck through or highlighted stay so. Links, colors and all else come from the source.
+If paragraphs were added to the translation or removed from it, the ids that Word gives to paragraphs show which belong
 together, or else numbers, names, length and punctuation. Where that is not clear, a
 warning says for how many paragraphs no translation was found, and these are translated
 again.

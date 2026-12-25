@@ -347,8 +347,8 @@ shipped includes:
 
 Next, in this order:
 
-1. **Keep hand-made formatting with `--previous`.** Corrections of the text are kept, but
-   bold or a link that someone added to the translation is lost; it comes from the source.
+1. **Links and colors added by hand, with `--previous`.** Corrections of the text, bold,
+   italic, underlines and highlights are kept; links and colors come from the source.
 2. **Text without `.`, `!` or `?`** (verse, lists in one paragraph): alignment compares
    sentences and has nothing to divide there.
 3. **Styles of converted notes.** `notes-kind` keeps the style of the source, so endnotes

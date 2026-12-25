@@ -28,7 +28,7 @@ use clap::{Parser, ValueEnum};
 
 use crisp_docx_align::{estimate_links, word_ranges};
 use crisp_docx_core::ns::PART_DOCUMENT;
-use crisp_docx_core::{is_right_to_left, Story, Translation, WordLinks};
+use crisp_docx_core::{is_right_to_left, Emphasis, Story, Translation, WordLinks};
 use crisp_docx_llm::{
     is_untranslated, Glossary, Language, LlmTranslator, ProviderConfig, ProviderKind,
     TranslateOptions,
@@ -97,7 +97,7 @@ struct Cli {
 
     /// An earlier version of the document and its translation. Paragraphs that have
     /// not changed since then keep that translation, with all corrections made to
-    /// it, and are not sent to the provider. A paragraph with small changes is sent
+    /// it and words made bold, italic, underlined or highlighted, and are not sent to the provider. A paragraph with small changes is sent
     /// together with its earlier version and translation, so that the model can keep
     /// the words.
     #[arg(long, num_args = 2, value_names = ["SOURCE", "TRANSLATION"])]
@@ -242,6 +242,8 @@ async fn main() -> Result<ExitCode> {
     };
     // For each paragraph the translation that it keeps.
     let mut kept: Vec<Option<String>> = Vec::new();
+    // And what is emphasized in it, for each part.
+    let mut emphasized: Vec<Vec<Option<Emphasis>>> = Vec::new();
     let mut parts = Story::parts(&pkg).context("reading the parts of the document")?;
     let mut drawings: Vec<String> = Vec::new();
     for part in &parts {
@@ -268,6 +270,10 @@ async fn main() -> Result<ExitCode> {
         kept.extend(match &previous {
             Some(previous) => previous.translations(&part, &texts),
             None => vec![None; texts.len()],
+        });
+        emphasized.push(match &previous {
+            Some(previous) => previous.emphasis(&story),
+            None => Vec::new(),
         });
         paragraphs.extend(texts);
         stories.push(story);
@@ -568,14 +574,22 @@ async fn main() -> Result<ExitCode> {
     // ── Step 4: write back ────────────────────────────────────────────
     let before = pkg.clone();
     let mut rest = translations.as_slice();
-    for story in &mut stories {
+    for (story, mut emphasized) in stories.iter_mut().zip(emphasized) {
         let (own, others) = rest.split_at(story.texts().len());
         rest = others;
         if own.iter().all(Option::is_none) {
             continue;
         }
+        // A translation without any emphasis can be from a run that lost it.
+        for ((to, source), new) in emphasized.iter_mut().zip(story.emphasis()).zip(own) {
+            let finds_it = new.as_ref().is_some_and(|new| new.run_formatting);
+            if finds_it && !source.is_even() && to.as_ref().is_some_and(Emphasis::is_even) {
+                *to = None;
+            }
+        }
         story
             .translate(own)
+            .and_then(|()| story.set_emphasis(&emphasized))
             .with_context(|| format!("writing the translation into {}", story.part()))?;
         story.save(&mut pkg);
     }

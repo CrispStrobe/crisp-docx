@@ -15,7 +15,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use crisp_docx_core::{matching_parts, Package, Story};
+use crisp_docx_core::{matching_parts, Emphasis, Package, Story};
 use crisp_docx_llm::is_untranslated;
 
 use crate::gaps::certain_pairs;
@@ -30,6 +30,8 @@ type Texts = Vec<(String, Option<String>)>;
 
 pub struct Previous {
     parts: HashMap<String, Texts>,
+    /// What is emphasized in the paragraphs of a part and in their translations.
+    emphasis: HashMap<String, Vec<(Emphasis, Option<Emphasis>)>>,
     /// Sorted, so that equal runs give equal results.
     anywhere: BTreeMap<String, String>,
     /// Paragraphs in the source whose translation was not found.
@@ -47,15 +49,21 @@ impl Previous {
 
     fn read(source: &Package, translation: &Package) -> Result<Self> {
         let mut parts = HashMap::new();
+        let mut emphasis = HashMap::new();
         let mut unmatched = 0;
         for (of_source, of_translation) in matching_parts(source, translation)? {
             let from = Story::open(source, &of_source)?;
             let to = Story::open(translation, &of_translation)?;
             let (texts, translated) = (from.texts(), to.texts());
+            let (emphasized, emphasized_to) = (from.emphasis(), to.emphasis());
+            let mut emphasized: Vec<_> = emphasized.into_iter().map(|e| (e, None)).collect();
             let (from, to) = (from.paragraph_ids(), to.paragraph_ids());
             let mut found: Vec<Option<String>> = vec![None; texts.len()];
             for (i, j) in pairs(&texts, &from, &translated, &to) {
                 found[i] = Some(translated[j].clone());
+                if let Some((_, to)) = emphasized.get_mut(i) {
+                    *to = emphasized_to.get(j).cloned();
+                }
             }
             let has_words = |text: &str| !pieces::pieces(text).is_empty();
             let mut with_words = texts.iter().zip(&found).filter(|(t, _)| has_words(t));
@@ -75,6 +83,7 @@ impl Previous {
                 });
                 (text, to)
             });
+            emphasis.insert(of_source.clone(), emphasized);
             parts.insert(of_source, texts.collect::<Texts>());
         }
 
@@ -97,6 +106,7 @@ impl Previous {
             .collect();
         Ok(Previous {
             parts,
+            emphasis,
             anywhere,
             unmatched,
         })
@@ -120,13 +130,44 @@ impl Previous {
     /// texts can have different ones, so the place counts first.
     pub fn translations(&self, part: &str, texts: &[String]) -> Vec<Option<String>> {
         let mut out: Vec<Option<String>> = vec![None; texts.len()];
+        for (i, j) in self.places(part, texts) {
+            out[j].clone_from(&self.parts[part][i].1);
+        }
+        for (to, text) in out.iter_mut().zip(texts) {
+            if to.is_none() {
+                *to = self.anywhere.get(text).cloned();
+            }
+        }
+        out
+    }
+
+    /// What is emphasized in the previous translations of the paragraphs of `story`,
+    /// for those where the source has not changed in this respect either.
+    pub fn emphasis(&self, story: &Story) -> Vec<Option<Emphasis>> {
+        let now = story.emphasis();
+        let mut out = vec![None; now.len()];
+        let Some(old) = self.emphasis.get(story.part()) else {
+            return out;
+        };
+        for (i, j) in self.places(story.part(), &story.texts()) {
+            if let (Some((source, to)), Some(now)) = (old.get(i), now.get(j)) {
+                if source == now {
+                    out[j].clone_from(to);
+                }
+            }
+        }
+        out
+    }
+
+    /// Which of the previous paragraphs of `part` are those of `texts`.
+    fn places(&self, part: &str, texts: &[String]) -> Vec<(usize, usize)> {
+        let mut same = Vec::new();
         if let Some(old) = self.parts.get(part) {
             let keys = |texts: &mut dyn Iterator<Item = &String>| -> Vec<Option<String>> {
                 texts.map(|t| Some(t.clone())).collect()
             };
             let old_keys = keys(&mut old.iter().map(|(text, _)| text));
             let new_keys = keys(&mut texts.iter());
-            let mut same = Vec::new();
             let all = vec![(0..old.len(), 0..texts.len())];
             for (from, to) in divide(all, &old_keys, &new_keys, &mut same) {
                 let mut next = from.start;
@@ -138,16 +179,8 @@ impl Previous {
                     }
                 }
             }
-            for (i, j) in same {
-                out[j].clone_from(&old[i].1);
-            }
         }
-        for (to, text) in out.iter_mut().zip(texts) {
-            if to.is_none() {
-                *to = self.anywhere.get(text).cloned();
-            }
-        }
-        out
+        same
     }
 }
 
@@ -368,6 +401,23 @@ mod tests {
         );
         let previous = Previous::read(&package(&source), &package(&translation)).unwrap();
         assert_eq!(previous.unmatched, 2);
+    }
+
+    #[test]
+    fn emphasis_of_the_previous_translation() {
+        let bold = |text: &str| format!("</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>{text}");
+        let source = ["One red house", "Two", "Three"];
+        let translation = [&*format!("Ein {}", bold("rotes")), "Zwei", "Drei"];
+        let previous = Previous::read(&package(&source), &package(&translation)).unwrap();
+        let emphasis = |now: &[&str]| {
+            let story = Story::open(&package(now), PART_DOCUMENT).unwrap();
+            previous.emphasis(&story)
+        };
+        let found = emphasis(&["Zero", source[0], "Two"]);
+        assert!(found[0].is_none() && !found[1].as_ref().unwrap().is_even());
+        assert!(found[2].as_ref().unwrap().is_even());
+        // The author has emphasized something since then.
+        assert!(emphasis(&[&format!("One {}", bold("red house"))])[0].is_none());
     }
 
     #[test]

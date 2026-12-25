@@ -34,6 +34,7 @@ mod clean_runs;
 mod description;
 mod direction;
 mod drawing;
+mod emphasis;
 mod footnote_format;
 mod heading_inference;
 mod inline_md;
@@ -64,6 +65,7 @@ pub use chart_data::update_chart_data;
 pub use check::{check_package, CheckFinding, CheckReport};
 pub use clean_runs::clean_runs;
 pub use direction::{is_right_to_left, set_direction};
+pub use emphasis::Emphasis;
 pub use error::{Error, Result};
 pub use footnote_format::{apply_footnote_format, extract_footnote_format, FootnoteFormat};
 pub use heading_inference::{

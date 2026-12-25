@@ -31,6 +31,7 @@ use crate::drawing;
 use crate::error::{Error, Result};
 use crate::ns::{PART_DOCUMENT, PART_DOCUMENT_RELS};
 use crate::package::Package;
+use crate::steps::Cx;
 use crate::xml_tree::{escape, unescape, Document, Elem, Node};
 
 /// The words of a text and its translation, and which belong together.
@@ -319,6 +320,18 @@ impl Story {
         Ok(())
     }
 
+    pub(crate) fn root(&self) -> &Elem {
+        &self.doc.root
+    }
+
+    pub(crate) fn root_mut(&mut self) -> &mut Elem {
+        &mut self.doc.root
+    }
+
+    pub(crate) fn names(&self) -> Cx {
+        Cx::new(&self.doc)
+    }
+
     /// Put the part back into the package.
     pub fn save(&self, pkg: &mut Package) {
         pkg.set_part(&self.part, self.doc.to_bytes());
@@ -327,7 +340,7 @@ impl Story {
 
 /// Runs with the formatting of the same source run have copies of its recorded
 /// change of formatting. Give the copies ids of their own.
-fn number_format_changes(root: &mut Elem) {
+pub(crate) fn number_format_changes(root: &mut Elem) {
     fn id(e: &Elem) -> Option<i32> {
         unescape(e.attr(b"w:id")?).parse().ok()
     }
@@ -424,7 +437,7 @@ fn read_relations(
 }
 
 /// Visit the paragraphs, those in text boxes before the one around them.
-fn each_paragraph(e: &Elem, visit: &mut impl FnMut(&Elem)) {
+pub(crate) fn each_paragraph(e: &Elem, visit: &mut impl FnMut(&Elem)) {
     for child in e.elems() {
         each_paragraph(child, visit);
     }
@@ -433,7 +446,7 @@ fn each_paragraph(e: &Elem, visit: &mut impl FnMut(&Elem)) {
     }
 }
 
-fn each_paragraph_mut(e: &mut Elem, visit: &mut impl FnMut(&mut Elem)) {
+pub(crate) fn each_paragraph_mut(e: &mut Elem, visit: &mut impl FnMut(&mut Elem)) {
     for child in &mut e.children {
         if let Node::Elem(child) = child {
             each_paragraph_mut(child, visit);
