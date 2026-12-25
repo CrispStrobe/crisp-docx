@@ -31,8 +31,11 @@ use crisp_docx_core::ns::PART_DOCUMENT;
 use crisp_docx_core::{is_right_to_left, Story, Translation, WordLinks};
 use crisp_docx_llm::{is_untranslated, Language, LlmTranslator, ProviderConfig, ProviderKind};
 
+mod labels;
+mod numbers;
 mod pieces;
 mod progress;
+use numbers::NumberFormat;
 use progress::Progress;
 
 /// Exit code if the output was written but some paragraphs are not translated.
@@ -262,8 +265,25 @@ async fn main() -> Result<ExitCode> {
         .collect();
     texts.retain(|text| seen.insert(*text));
 
-    let progress = Progress::open(&cli.output, &cli.source_lang, &cli.target_lang)?;
-    texts.retain(|text| progress.get(text).is_none());
+    // Numbers alone need no model if both languages are known.
+    let source_locale = Language::locale(&cli.source_lang);
+    let target_locale = cli
+        .target_locale
+        .clone()
+        .or_else(|| Language::locale(&cli.target_lang));
+    let format = |tag: &Option<String>| tag.as_deref().and_then(NumberFormat::of);
+    let mut numbers: HashMap<&str, String> = HashMap::new();
+    if let (Some(from), Some(to)) = (format(&source_locale), format(&target_locale)) {
+        texts.retain(|text| match numbers::convert(text, from, to) {
+            Some(number) => {
+                numbers.insert(text, number);
+                false
+            }
+            None => true,
+        });
+    }
+
+    let mut progress = Progress::open(&cli.output, &cli.source_lang, &cli.target_lang)?;
     if progress.len() > 0 {
         info!(
             "continuing with {} translation(s) from {}",
@@ -276,7 +296,32 @@ async fn main() -> Result<ExitCode> {
     let keep_order = aligner.is_some();
     #[cfg(not(feature = "align"))]
     let keep_order = false;
-    let (progress, errors) = translate_all(&translator, &texts, progress, keep_order, &cli).await?;
+    // Of labels such as "Figure 1.2" one goes first and the others follow it.
+    // Those that cannot are translated on their own.
+    follow_labels(&texts, &mut progress)?;
+    let mut seen = HashSet::new();
+    let first: Vec<&str> = texts
+        .iter()
+        .copied()
+        .filter(|text| progress.get(text).is_none())
+        .filter(|text| labels::words(text).map_or(true, |words| seen.insert(words)))
+        .collect();
+    let (mut progress, mut errors) =
+        translate_all(&translator, &first, progress, keep_order, &cli).await?;
+    follow_labels(&texts, &mut progress)?;
+    let is_tried = |text: &&str| progress.get(text).is_some() || errors.contains_key(text);
+    if first.iter().all(is_tried) {
+        let rest: Vec<&str> = texts.iter().copied().filter(|t| !is_tried(t)).collect();
+        if !rest.is_empty() {
+            let (all, more) = translate_all(&translator, &rest, progress, keep_order, &cli).await?;
+            progress = all;
+            errors.extend(more);
+        }
+    }
+    let known = |piece: &str| match numbers.get(piece) {
+        Some(number) => Some(number.as_str()),
+        None => progress.get(piece),
+    };
 
     let mut translations: Vec<Option<Translation>> = vec![None; paragraphs.len()];
     let mut succeeded = 0;
@@ -284,7 +329,7 @@ async fn main() -> Result<ExitCode> {
     for &i in &with_words {
         let name = &names[i];
         let source = &paragraphs[i];
-        let text = match pieces::replace(source, |piece| progress.get(piece)) {
+        let text = match pieces::replace(source, known) {
             Ok(text) => text,
             Err(piece) => {
                 if let Some(e) = errors.get(piece) {
@@ -347,10 +392,9 @@ async fn main() -> Result<ExitCode> {
             .with_context(|| format!("writing the translation into {}", story.part()))?;
         story.save(&mut pkg);
     }
-    let locale = cli.target_locale.clone();
-    match locale.or_else(|| Language::locale(&cli.target_lang)) {
+    match target_locale {
         Some(to) => {
-            let from = Language::locale(&cli.source_lang);
+            let from = source_locale;
             crisp_docx_core::set_language(&mut pkg, from.as_deref(), &to, &skipped)
                 .context("marking the text as the target language")?;
             let right_to_left = is_right_to_left(&to);
@@ -415,6 +459,28 @@ fn align_words(
     };
     eprintln!("warning: paragraph {paragraph}: formatting not carried over: {problem}");
     None
+}
+
+/// Add the labels among `texts` that can follow one in `progress`.
+fn follow_labels(texts: &[&str], progress: &mut Progress) -> Result<()> {
+    let is_label = |text: &&&str| labels::words(text).is_some();
+    let labels: Vec<&str> = texts.iter().filter(is_label).copied().collect();
+    let mut leaders: HashMap<&str, &str> = HashMap::new();
+    for &text in &labels {
+        if let (Some(words), true) = (labels::words(text), progress.get(text).is_some()) {
+            leaders.entry(words).or_insert(text);
+        }
+    }
+    for text in labels {
+        let leader = labels::words(text).and_then(|words| leaders.get(words));
+        if let (None, Some(leader)) = (progress.get(text), leader) {
+            let translation = progress.get(leader).unwrap_or_default();
+            if let Some(translation) = labels::follow(text, leader, translation) {
+                progress.add(text, translation)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Translate `texts` and add them to `progress`. Returns the errors by text; a

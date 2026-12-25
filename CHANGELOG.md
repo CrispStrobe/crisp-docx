@@ -108,6 +108,12 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
 - **Tables of contents lost their tabs in the translation**, because models turn
   them into spaces. The parts between tabs are translated one by one now, so an
   entry also reads like its heading.
+- **Numbers in table cells were written in two ways**, "17,9" and "14.1" in the same
+  German column, because the model got each alone. Numbers without words are now
+  converted without a model if the formats of both languages are known. Dates and
+  whatever else is no plain number stay as they are.
+- Labels that differ only in their number, such as "Figure 1.2" and "Figure 1.3",
+  get the same word. A model called one of them "Abbildung" and the next "Bild".
 - **Caption numbers were doubled**, "1.1.11" instead of "1.1", if chapter and number
   are fields of their own. Numbers written with a comma now work, too.
 - Paragraphs that are only a web address are no longer sent to the model, which
