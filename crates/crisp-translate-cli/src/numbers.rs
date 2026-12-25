@@ -336,7 +336,7 @@ fn numbers(text: &str) -> Vec<Number<'_>> {
 }
 
 /// The digit from 0 to 9 that `c` is in one of the scripts with digits of their own.
-fn digit(c: char) -> Option<char> {
+pub fn digit(c: char) -> Option<char> {
     // Latin, Arabic, Persian, Devanagari, Bengali, Thai, full width.
     const ZEROS: [char; 7] = ['0', '٠', '۰', '०', '০', '๐', '０'];
     let value = |zero: char| (c as u32).checked_sub(zero as u32).filter(|v| *v < 10);

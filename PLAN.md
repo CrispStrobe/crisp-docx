@@ -347,10 +347,10 @@ shipped includes:
 
 Doable from this repo's working tree, no external systems required:
 
-- **Live-test the format-preservation v0.2 pipeline.** Run `crisp-translate --features align` against the Vielfalt cs15.docx with a real LLM + multilingual-MiniLM aligner, then open the output in Word and check bold/italic spans survived word-order reordering. This is the load-bearing test that confirms the alignment bridge actually works on real prose; we have unit tests but no end-to-end Word-renders-correctly check.
+- **Open a translated document in Word itself.** `crisp-translate --preserve-formatting` was run on a real report with a local model; so far LibreOffice and the validator of the Open XML SDK have checked the results.
+- **Try SmartArt made in Word.** Only a constructed file was at hand.
 - **Tests for the `secrets` module in CrispSorter** — there's already a `keyring::mock::default_credential_builder` pattern used by `src/images/crisplens/secret.rs`. Mirror that for `src/secrets/mod.rs`.
 - **Surface `secrets_list_accounts`** so the Settings UI can show "you have keys stored for: OpenAI, Groq, Nebius" and let users delete individual ones without going through Keychain Access directly.
-- **CHANGELOG.md** for both repos — none exists yet.
 - **Document the workspace.dependencies pattern in CONTRIBUTING.md** so the next person to add a crate doesn't have to reverse-engineer the path-dep + version trick.
 
 Doable but needs an external nudge (you, the human, runs a command):

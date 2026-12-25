@@ -37,8 +37,10 @@ use crisp_docx_llm::{
 mod labels;
 mod numbers;
 mod pieces;
+mod previous;
 mod progress;
 use numbers::NumberFormat;
+use previous::Previous;
 use progress::Progress;
 
 /// Exit code if the output was written but some paragraphs are not translated.
@@ -91,6 +93,12 @@ struct Cli {
     #[arg(long, value_name = "FILE")]
     glossary: Option<PathBuf>,
 
+    /// An earlier version of the document and its translation. Paragraphs that have
+    /// not changed since then keep that translation, with all corrections made to
+    /// it, and are not sent to the provider.
+    #[arg(long, num_args = 2, value_names = ["SOURCE", "TRANSLATION"])]
+    previous: Vec<PathBuf>,
+
     /// LLM provider. Multiple `--provider` flags chain as fallbacks
     /// (first one tried first). When omitted, all providers whose API key
     /// env var is set are chained, in the order groq, cerebras, openai,
@@ -110,6 +118,7 @@ struct Cli {
 
     /// Don't actually call the LLM — just print extracted paragraph
     /// texts to stdout and exit. Useful for dry-running large docs.
+    /// With `--previous`, print only those that would be translated.
     #[arg(long)]
     dry_run: bool,
 
@@ -216,6 +225,12 @@ async fn main() -> Result<ExitCode> {
     // Name of each paragraph for messages: "12", "footnotes.xml 3".
     let mut names: Vec<String> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
+    let previous = match cli.previous.as_slice() {
+        [source, translation] => Some(Previous::open(source, translation)?),
+        _ => None,
+    };
+    // For each paragraph the translation that it keeps.
+    let mut kept: Vec<Option<String>> = Vec::new();
     let mut parts = Story::parts(&pkg).context("reading the parts of the document")?;
     let mut drawings: Vec<String> = Vec::new();
     for part in &parts {
@@ -239,6 +254,10 @@ async fn main() -> Result<ExitCode> {
             Some(file) => format!("{file} {i:03}"),
             None => format!("{part} {i:03}"),
         }));
+        kept.extend(match &previous {
+            Some(previous) => previous.translations(&part, &texts),
+            None => vec![None; texts.len()],
+        });
         paragraphs.extend(texts);
         stories.push(story);
     }
@@ -248,9 +267,33 @@ async fn main() -> Result<ExitCode> {
         cli.input.display()
     );
 
+    if let Some(previous) = &previous {
+        let has_words = |i: &usize| !pieces::pieces(&paragraphs[*i]).is_empty();
+        let with_words = (0..paragraphs.len()).filter(has_words);
+        let (is_kept, others): (Vec<usize>, _) = with_words.partition(|&i| kept[i].is_some());
+        let count = is_kept.len();
+        info!("{count} paragraph(s) keep their previous translation");
+        if count == 0 && !others.is_empty() {
+            eprintln!(
+                "warning: no paragraph is the same as in {}. Is it the earlier version?",
+                cli.previous[0].display()
+            );
+        }
+        if previous.unmatched > 0 {
+            eprintln!(
+                "warning: for {} paragraph(s) of {} no translation was found in {}",
+                previous.unmatched,
+                cli.previous[0].display(),
+                cli.previous[1].display()
+            );
+        }
+    }
+
     if cli.dry_run {
-        for (name, t) in names.iter().zip(&paragraphs) {
-            println!("[{name}] {t}");
+        for ((name, t), kept) in names.iter().zip(&paragraphs).zip(&kept) {
+            if kept.is_none() {
+                println!("[{name}] {t}");
+            }
         }
         return Ok(ExitCode::SUCCESS);
     }
@@ -307,6 +350,7 @@ async fn main() -> Result<ExitCode> {
     let mut seen = HashSet::new();
     let mut texts: Vec<&str> = with_words
         .iter()
+        .filter(|&&i| kept[i].is_none())
         .flat_map(|&i| pieces::pieces(&paragraphs[i]))
         .collect();
     texts.retain(|text| seen.insert(*text));
@@ -342,6 +386,20 @@ async fn main() -> Result<ExitCode> {
             progress.path().display()
         );
     }
+    // New labels, captions and lines of a table of contents follow those that are kept.
+    for (source, translation) in paragraphs.iter().zip(&kept) {
+        let Some(translation) = translation else {
+            continue;
+        };
+        for (piece, translation) in pieces::pairs(source, translation) {
+            if progress.get(piece).is_none() && glossary.unused(piece, translation).is_empty() {
+                progress.add(piece, translation.to_string())?;
+            }
+            if progress.get(piece).is_some() && seen.insert(piece) {
+                texts.push(piece);
+            }
+        }
+    }
     // Keeping the word order helps the aligner but makes the text worse.
     #[cfg(feature = "align")]
     let keep_order = aligner.is_some();
@@ -350,12 +408,12 @@ async fn main() -> Result<ExitCode> {
     // Of labels such as "Figure 1.2" one goes first and the others follow it.
     // Those that cannot are translated on their own.
     follow_labels(&texts, &mut progress)?;
-    let mut seen = HashSet::new();
+    let mut kinds = HashSet::new();
     let first: Vec<&str> = texts
         .iter()
         .copied()
         .filter(|text| progress.get(text).is_none())
-        .filter(|text| labels::words(text).map_or(true, |words| seen.insert(words)))
+        .filter(|text| labels::words(text).map_or(true, |words| kinds.insert(words)))
         .collect();
     let (mut progress, mut errors) =
         translate_all(&translator, &first, progress, keep_order, &cli).await?;
@@ -385,9 +443,10 @@ async fn main() -> Result<ExitCode> {
     for &i in &with_words {
         let name = &names[i];
         let source = &paragraphs[i];
-        let text = match pieces::replace(source, known) {
-            Ok(text) => text,
-            Err(piece) => {
+        let text = match (&kept[i], pieces::replace(source, known)) {
+            (Some(text), _) => text.clone(),
+            (None, Ok(text)) => text,
+            (None, Err(piece)) => {
                 if let Some(e) = errors.get(piece) {
                     eprintln!(
                         "warning: paragraph {name}: not translated, keeping the source text: {e}"

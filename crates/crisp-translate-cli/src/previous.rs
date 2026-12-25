@@ -1,0 +1,364 @@
+//! The translation of an earlier version of the document.
+//!
+//! Paragraphs that have not changed since then keep their translation, also if
+//! someone has corrected it. Only the others go to the model.
+//!
+//! Which paragraph is the translation of which follows from the ids that Word gives
+//! to paragraphs, from numbers that occur only once, and between these from the
+//! position. Where the two files differ too much for that, nothing is taken over.
+
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::ops::Range;
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use crisp_docx_core::{matching_parts, Package, Story};
+use crisp_docx_llm::is_untranslated;
+
+use crate::{labels, numbers, pieces};
+
+/// Paragraphs of the same places in two lists.
+type Section = (Range<usize>, Range<usize>);
+
+/// Texts of a part with their translations.
+type Texts = Vec<(String, Option<String>)>;
+
+pub struct Previous {
+    parts: HashMap<String, Texts>,
+    anywhere: HashMap<String, String>,
+    /// Paragraphs in the source whose translation was not found.
+    pub unmatched: usize,
+}
+
+impl Previous {
+    pub fn open(source: &Path, translation: &Path) -> Result<Self> {
+        let open = |path: &Path| {
+            crisp_docx_core::open(path).with_context(|| format!("opening {}", path.display()))
+        };
+        Self::read(&open(source)?, &open(translation)?)
+            .context("comparing the previous version with its translation")
+    }
+
+    fn read(source: &Package, translation: &Package) -> Result<Self> {
+        let mut parts = HashMap::new();
+        let mut unmatched = 0;
+        for (of_source, of_translation) in matching_parts(source, translation)? {
+            let from = Story::open(source, &of_source)?;
+            let to = Story::open(translation, &of_translation)?;
+            let (texts, translated) = (from.texts(), to.texts());
+            let (from, to) = (from.paragraph_ids(), to.paragraph_ids());
+            let mut found: Vec<Option<String>> = vec![None; texts.len()];
+            for (i, j) in pairs(&texts, &from, &translated, &to) {
+                found[i] = Some(translated[j].clone());
+            }
+            let has_words = |text: &str| !pieces::pieces(text).is_empty();
+            let mut with_words = texts.iter().zip(&found).filter(|(t, _)| has_words(t));
+            // For example comments that were left out.
+            if with_words.all(|(text, to)| to.as_ref() == Some(text)) {
+                continue;
+            }
+            let texts = texts.into_iter().zip(found).map(|(text, to)| {
+                unmatched += usize::from(to.is_none() && has_words(&text));
+                let to = to.filter(|to| {
+                    // A program that updated the fields can have put an error into it.
+                    let is_broken = labels::number(&text).is_some_and(|number| {
+                        let new = first_number(to);
+                        !new.is_empty() && new != digits(number)
+                    });
+                    !to.trim().is_empty() && !is_untranslated(&text, to) && !is_broken
+                });
+                (text, to)
+            });
+            parts.insert(of_source, texts.collect::<Texts>());
+        }
+
+        let mut counts: HashMap<(&str, &str), usize> = HashMap::new();
+        let mut best: HashMap<&str, (usize, &str)> = HashMap::new();
+        let mut names: Vec<&String> = parts.keys().collect();
+        names.sort();
+        for (text, to) in names.into_iter().flat_map(|name| &parts[name]) {
+            let Some(to) = to else { continue };
+            let count = counts.entry((text, to)).or_default();
+            *count += 1;
+            let known = best.entry(text).or_insert((0, to));
+            if *count > known.0 {
+                *known = (*count, to);
+            }
+        }
+        let anywhere = best
+            .into_iter()
+            .map(|(text, (_, to))| (text.to_string(), to.to_string()))
+            .collect();
+        Ok(Previous {
+            parts,
+            anywhere,
+            unmatched,
+        })
+    }
+
+    /// The previous translations of `texts`, the paragraphs of `part` now. Equal
+    /// texts can have different ones, so the place counts first.
+    pub fn translations(&self, part: &str, texts: &[String]) -> Vec<Option<String>> {
+        let mut out: Vec<Option<String>> = vec![None; texts.len()];
+        if let Some(old) = self.parts.get(part) {
+            let keys = |texts: &mut dyn Iterator<Item = &String>| -> Vec<Option<String>> {
+                texts.map(|t| Some(t.clone())).collect()
+            };
+            let old_keys = keys(&mut old.iter().map(|(text, _)| text));
+            let new_keys = keys(&mut texts.iter());
+            let mut same = Vec::new();
+            let all = vec![(0..old.len(), 0..texts.len())];
+            for (from, to) in divide(all, &old_keys, &new_keys, &mut same) {
+                let mut next = from.start;
+                for j in to {
+                    let equal = (next..from.end).find(|&i| old_keys[i] == new_keys[j]);
+                    if let Some(i) = equal {
+                        same.push((i, j));
+                        next = i + 1;
+                    }
+                }
+            }
+            for (i, j) in same {
+                out[j].clone_from(&old[i].1);
+            }
+        }
+        for (to, text) in out.iter_mut().zip(texts) {
+            if to.is_none() {
+                *to = self.anywhere.get(text).cloned();
+            }
+        }
+        out
+    }
+}
+
+/// Which text belongs to which translation. The texts after those with an entry in
+/// `ids` are descriptions. Empty ones do not count: some programs drop them.
+fn pairs(
+    texts: &[String],
+    ids: &[Option<String>],
+    translated: &[String],
+    translated_ids: &[Option<String>],
+) -> Vec<(usize, usize)> {
+    let filled = |texts: &[String]| -> Vec<usize> {
+        let all = 0..texts.len();
+        all.filter(|&i| !texts[i].trim().is_empty()).collect()
+    };
+    let (places, translated_places) = (filled(texts), filled(translated));
+    let pick = |ids: &[Option<String>], places: &[usize]| -> Vec<Option<String>> {
+        let ids = places.iter().map_while(|&i| ids.get(i).cloned());
+        ids.collect()
+    };
+    let (ids, translated_ids) = (
+        &pick(ids, &places),
+        &pick(translated_ids, &translated_places),
+    );
+
+    let mut out = Vec::new();
+    let paragraphs = (0..ids.len(), 0..translated_ids.len());
+    let mut sections = divide(vec![paragraphs], ids, translated_ids, &mut out);
+    sections.push((
+        ids.len()..places.len(),
+        translated_ids.len()..translated_places.len(),
+    ));
+    let keys = |texts: &[String], places: &[usize]| -> Vec<Option<String>> {
+        let digits = places.iter().map(|&i| digits(&texts[i]));
+        digits.map(|d| (d.len() > 1).then_some(d)).collect()
+    };
+    let sections = divide(
+        sections,
+        &keys(texts, &places),
+        &keys(translated, &translated_places),
+        &mut out,
+    );
+    for (from, to) in sections {
+        if from.len() == to.len() {
+            out.extend(from.zip(to));
+        }
+    }
+    let out = out.into_iter();
+    out.map(|(i, j)| (places[i], translated_places[j]))
+        .collect()
+}
+
+fn digits(text: &str) -> String {
+    text.chars().filter_map(numbers::digit).collect()
+}
+
+/// The digits of the first number, for example "12" of "Table 1.2: In 2024".
+fn first_number(text: &str) -> String {
+    let is_digit = |c: char| numbers::digit(c).is_some();
+    let number = &text[text.find(is_digit).unwrap_or(text.len())..];
+    let is_inside = |c: char| is_digit(c) || matches!(c, '.' | ',' | '-' | '–');
+    let end = number.find(|c| !is_inside(c)).unwrap_or(number.len());
+    digits(&number[..end])
+}
+
+/// Divide the sections at the keys that both lists have once in them, and add these
+/// places to `found`. Places that would change the order do not count.
+fn divide<K: Eq + Hash>(
+    sections: Vec<Section>,
+    a: &[Option<K>],
+    b: &[Option<K>],
+    found: &mut Vec<(usize, usize)>,
+) -> Vec<Section> {
+    let mut out = Vec::new();
+    for (from, to) in sections {
+        let places = singles(b, to.clone());
+        let mut same: Vec<(usize, usize)> = singles(a, from.clone())
+            .into_iter()
+            .filter_map(|(key, i)| Some((i, *places.get(key)?)))
+            .collect();
+        same.sort_unstable();
+        let mut start = (from.start, to.start);
+        for (i, j) in longest_rising(&same) {
+            out.push((start.0..i, start.1..j));
+            found.push((i, j));
+            start = (i + 1, j + 1);
+        }
+        out.push((start.0..from.end, start.1..to.end));
+    }
+    out
+}
+
+/// The places of the keys that are only once in `range`.
+fn singles<K: Eq + Hash>(keys: &[Option<K>], range: Range<usize>) -> HashMap<&K, usize> {
+    let mut places: HashMap<&K, Option<usize>> = HashMap::new();
+    for i in range {
+        if let Some(key) = &keys[i] {
+            let place = places.entry(key);
+            place.and_modify(|p| *p = None).or_insert(Some(i));
+        }
+    }
+    let single = places.into_iter();
+    single
+        .filter_map(|(key, place)| Some((key, place?)))
+        .collect()
+}
+
+/// The longest selection of `pairs`, which are sorted by the first number, in which
+/// the second numbers rise.
+fn longest_rising(pairs: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    // For each length the pair with the smallest end, and for each pair the one before.
+    let mut ends: Vec<usize> = Vec::new();
+    let mut before: Vec<Option<usize>> = Vec::new();
+    for (i, pair) in pairs.iter().enumerate() {
+        let len = ends.partition_point(|&e| pairs[e].1 < pair.1);
+        before.push(len.checked_sub(1).map(|l| ends[l]));
+        match ends.get_mut(len) {
+            Some(end) => *end = i,
+            None => ends.push(i),
+        }
+    }
+    let mut out = Vec::new();
+    let mut at = ends.last().copied();
+    while let Some(i) = at {
+        out.push(pairs[i]);
+        at = before[i];
+    }
+    out.reverse();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crisp_docx_core::ns::PART_DOCUMENT;
+
+    /// A document; `7|text` is a paragraph with the id 7.
+    fn package(paragraphs: &[&str]) -> Package {
+        let mut body = String::new();
+        for p in paragraphs {
+            body += &match p.split_once("|") {
+                Some((id, text)) => {
+                    format!("<w:p w14:paraId=\"{id}\"><w:r><w:t>{text}</w:t></w:r></w:p>")
+                }
+                None => format!("<w:p><w:r><w:t>{p}</w:t></w:r></w:p>"),
+            };
+        }
+        let mut pkg = Package::new();
+        let xml = format!("<w:document><w:body>{body}</w:body></w:document>");
+        pkg.set_part(PART_DOCUMENT, xml.into_bytes());
+        pkg
+    }
+
+    /// The translations of `now`; `-` for those that go to the model.
+    fn kept(source: &[&str], translation: &[&str], now: &[&str]) -> Vec<String> {
+        let previous = Previous::read(&package(source), &package(translation)).unwrap();
+        let now: Vec<String> = now.iter().map(|t| t.to_string()).collect();
+        let kept = previous.translations(PART_DOCUMENT, &now).into_iter();
+        kept.map(|t| t.unwrap_or("-".into())).collect()
+    }
+
+    #[test]
+    fn unchanged_paragraphs_keep_their_translation() {
+        let source = ["One", "Two", "Three", ""];
+        let translation = ["Eins", "Zwei", "Drei", ""];
+        let now = ["Three", "One", "Two and a half", "Two"];
+        assert_eq!(
+            kept(&source, &translation, &now),
+            ["Drei", "Eins", "-", "Zwei"]
+        );
+    }
+
+    #[test]
+    fn equal_texts_keep_the_translation_of_their_place() {
+        let source = ["Start", "Bank", "Money", "Bank", "Bank", "River"];
+        let translation = ["Anfang", "Bank", "Geld", "Ufer", "Ufer", "Fluss"];
+        let now = ["Start", "Bank", "New", "Money", "Bank", "River", "Bank"];
+        assert_eq!(
+            kept(&source, &translation, &now),
+            ["Anfang", "Bank", "-", "Geld", "Ufer", "Fluss", "Ufer"]
+        );
+    }
+
+    #[test]
+    fn paragraphs_were_added_to_the_translation() {
+        // By the ids.
+        let source = ["1|One", "2|Two", "3|Three"];
+        let translation = ["1|Eins", "9|Anmerkung", "2|Zwei", "3|Drei"];
+        assert_eq!(
+            kept(&source, &translation, &["One", "Two", "Three"]),
+            ["Eins", "Zwei", "Drei"]
+        );
+        // Some programs leave out empty paragraphs.
+        assert_eq!(
+            kept(&["One", "", "Two", ""], &["Eins", "Zwei"], &["Two"]),
+            ["Zwei"]
+        );
+        // By the numbers: only "One" and "Two" are uncertain.
+        let source = ["One", "Two", "In 2024", "Three"];
+        let translation = ["Eins", "Note", "Zwei", "Im Jahr 2024", "Drei"];
+        assert_eq!(
+            kept(&source, &translation, &["One", "Two", "In 2024", "Three"]),
+            ["-", "-", "Im Jahr 2024", "Drei"]
+        );
+        let previous = Previous::read(&package(&source), &package(&translation)).unwrap();
+        assert_eq!(previous.unmatched, 2);
+    }
+
+    #[test]
+    fn untranslated_texts_are_not_kept() {
+        let long = "this paragraph was left as it was because the service failed";
+        assert_eq!(
+            kept(&["One", long], &["Eins", long], &[long, "One"]),
+            ["-", "Eins"]
+        );
+        assert_eq!(kept(&["One", "Two"], &["One", "Two"], &["One"]), ["-"]);
+        assert_eq!(kept(&["One", "Two"], &["", "Zwei"], &["One"]), ["-"]);
+        let broken = "Abbildung Error: Reference source not found.1 Ziele 2001";
+        for figure in ["Figure 0.1", "Figure 0.1\tGoals", "Figure 0.1: Goals"] {
+            assert_eq!(kept(&[figure, "Two"], &[broken, "Zwei"], &[figure]), ["-"]);
+            assert_eq!(kept(&[figure], &["Bild 0.1"], &[figure]), ["Bild 0.1"]);
+        }
+    }
+
+    #[test]
+    fn the_longest_selection_in_order() {
+        assert_eq!(
+            longest_rising(&[(0, 4), (1, 0), (2, 1), (3, 5), (4, 2)]),
+            [(1, 0), (2, 1), (4, 2)]
+        );
+        assert_eq!(longest_rising(&[]), []);
+    }
+}

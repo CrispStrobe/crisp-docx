@@ -272,6 +272,21 @@ offline NMT model, which cannot use the glossary for more.
 are mostly references. `--skip-comments` does the same for comments, which are then not
 sent to the provider.
 
+For a new version of a document that is translated already, name the earlier version and
+its translation:
+
+```bash
+crisp-translate report-v2.docx -o report-v2-de.docx --target-lang de \
+    --previous report-v1.docx report-v1-de.docx
+```
+
+Paragraphs that have not changed keep their translation, also if someone has corrected
+it, and are not sent to the provider. Add `--dry-run` to see what would be. Bold and
+other formatting is made anew from the source. If paragraphs were added to the
+translation or removed from it, the ids that Word gives to paragraphs show which belong
+together, or else numbers in the text. Where that is not clear, a warning says for how
+many paragraphs no translation was found, and these are translated again.
+
 Exit codes: 0 done, 1 error and no output (also if nothing could
 be translated), 2 wrong arguments, 3 output written but some paragraphs are not
 translated.

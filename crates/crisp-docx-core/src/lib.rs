@@ -55,6 +55,7 @@ mod style_mapper;
 mod transplant;
 mod typography;
 mod usual_form;
+mod versions;
 
 pub use blueprint::{analyze_blueprint, BlueprintSchema, SectionInfo};
 pub use bound_text::{translate_title, update_bound_text};
@@ -94,6 +95,7 @@ pub use style_classify::{classify_style, SemanticClass, StyleClassification};
 pub use style_mapper::{apply_style_mapping, StyleIndex, StyleInfo, StyleMapper};
 pub use transplant::transplant_body;
 pub use typography::{typeset_text, typography_in_package, TypographyOptions, TypographyReport};
+pub use versions::matching_parts;
 
 use std::path::Path;
 

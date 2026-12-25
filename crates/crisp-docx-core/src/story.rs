@@ -47,7 +47,8 @@ pub struct WordLinks {
 impl WordLinks {
     /// Divide the words that a span starts or ends in, such as the "1.2" of a
     /// caption whose digits are one field each, and in the same way the word of
-    /// the translation that has the same letters and digits ("1,2").
+    /// the translation that has the same letters and digits ("1,2"), or at least
+    /// the number that a field shows ("Page1" and "Seite1").
     fn divide(&mut self, borders: &[usize], src: &[char], tgt: &[char]) {
         for s in (0..self.src_words.len()).rev() {
             let word = self.src_words[s].clone();
@@ -71,13 +72,25 @@ impl WordLinks {
             let t = (0..self.tgt_words.len())
                 .filter(|&t| !cuts.is_empty() && same(&self.tgt_words[t]))
                 .min_by_key(|&t| (!linked(t), t.abs_diff(s)));
-            let Some(t) = t else { continue };
+            let numbered = || {
+                let [cut] = cuts[..] else { return None };
+                let places = (0..self.tgt_words.len()).filter_map(|t| {
+                    let to = tgt.get(self.tgt_words[t].clone())?;
+                    Some((t, number_border(&src[word.clone()], cut, to)?))
+                });
+                places.min_by_key(|&(t, _)| (!linked(t), t.abs_diff(s)))
+            };
+            let (t, tgt_cuts) = match (t, numbered()) {
+                (Some(t), _) => (t, cuts.clone()),
+                (None, Some((t, cut))) => (t, vec![cut]),
+                (None, None) => continue,
+            };
 
-            let pieces = |start: usize| {
+            let pieces = |word: &Range<usize>, cuts: &[usize]| {
                 let from = std::iter::once(0).chain(cuts.iter().copied());
                 let to = cuts.iter().copied().chain([word.len()]);
                 from.zip(to)
-                    .map(|(a, b)| start + a..start + b)
+                    .map(|(a, b)| word.start + a..word.start + b)
                     .collect::<Vec<_>>()
             };
             let more = cuts.len();
@@ -87,11 +100,27 @@ impl WordLinks {
                 links.push((after(a, s), after(b, t)));
             }
             self.links = links;
-            let tgt_start = self.tgt_words[t].start;
-            self.src_words.splice(s..=s, pieces(word.start));
-            self.tgt_words.splice(t..=t, pieces(tgt_start));
+            let tgt_word = self.tgt_words[t].clone();
+            self.src_words.splice(s..=s, pieces(&word, &cuts));
+            self.tgt_words.splice(t..=t, pieces(&tgt_word, &tgt_cuts));
         }
     }
+}
+
+/// Where `to` has the border between letters and a number that `word` has at `cut`.
+fn number_border(word: &[char], cut: usize, to: &[char]) -> Option<usize> {
+    let is_number = |part: &[char]| part.iter().all(|c| c.is_numeric());
+    let (first, last) = word.split_at(cut);
+    let (cut, neighbours) = match (is_number(first), is_number(last)) {
+        (false, true) if to.ends_with(last) => {
+            let cut = to.len() - last.len();
+            (cut, [first.last()?, to[..cut].last()?])
+        }
+        (true, false) if to.starts_with(first) => (cut, [last.first()?, to[cut..].first()?]),
+        _ => return None,
+    };
+    // Not a part of a longer number.
+    neighbours.iter().all(|c| !c.is_numeric()).then_some(cut)
 }
 
 /// Where spans start and end in the text of `items`, which begins at `at`.
@@ -124,6 +153,12 @@ pub struct Translation {
     pub run_formatting: bool,
 }
 
+/// The parts of a document with text that readers see.
+pub(crate) const STORY_KINDS: [&str; 5] = ["footnotes", "endnotes", "header", "footer", "comments"];
+
+/// The charts and SmartArt graphics of such a part.
+pub(crate) const DRAWING_KINDS: [&str; 4] = ["chart", "chartEx", "diagramData", "diagramDrawing"];
+
 /// A part of the document with paragraphs, such as `word/document.xml`.
 #[derive(Debug, Clone)]
 pub struct Story {
@@ -140,7 +175,7 @@ impl Story {
             return Ok(out);
         };
         let rels = Document::parse(rels, PART_DOCUMENT_RELS)?;
-        for kind in ["footnotes", "endnotes", "header", "footer", "comments"] {
+        for kind in STORY_KINDS {
             out.extend(related(pkg, &rels, PART_DOCUMENT, &[kind]));
         }
         Ok(out)
@@ -149,9 +184,8 @@ impl Story {
     /// The charts and SmartArt graphics of a part of [`Story::parts`], with the
     /// shapes that are drawn onto charts.
     pub fn drawing_parts(pkg: &Package, part: &str) -> Result<Vec<String>> {
-        const KINDS: [&str; 4] = ["chart", "chartEx", "diagramData", "diagramDrawing"];
         let mut out = Vec::new();
-        for drawing in related_parts(pkg, part, &KINDS)? {
+        for drawing in related_parts(pkg, part, &DRAWING_KINDS)? {
             let shapes = related_parts(pkg, &drawing, &["chartUserShapes"])?;
             out.push(drawing);
             out.extend(shapes);
@@ -215,6 +249,17 @@ impl Story {
         }
         each_paragraph(&self.doc.root, &mut |p| out.push(Paragraph::parse(p).text));
         out.extend(description::all(&self.doc.root));
+        out
+    }
+
+    /// The ids by which Word knows a paragraph after changes, in the order of
+    /// [`Story::texts`], without the descriptions. Charts have none.
+    pub fn paragraph_ids(&self) -> Vec<Option<String>> {
+        let mut out = Vec::new();
+        each_paragraph(&self.doc.root, &mut |p| {
+            let id = p.attr(b"w14:paraId").map(String::from_utf8_lossy);
+            out.push(id.map(|id| id.into_owned()));
+        });
         out
     }
 
@@ -296,17 +341,48 @@ fn number_format_changes(root: &mut Elem) {
 
 /// The parts that the relationships of `part` name for one of `kinds`.
 pub(crate) fn related_parts(pkg: &Package, part: &str, kinds: &[&str]) -> Result<Vec<String>> {
+    let found = relations(pkg, part, kinds)?;
+    Ok(sorted_targets(found))
+}
+
+/// Like [`related_parts`], with the id of each relationship and in their order.
+pub(crate) fn relations(
+    pkg: &Package,
+    part: &str,
+    kinds: &[&str],
+) -> Result<Vec<(String, String)>> {
     let (folder, file) = part.rsplit_once('/').unwrap_or(("", part));
     let name = format!("{folder}/_rels/{file}.rels");
     match pkg.get_part(name.trim_start_matches('/')) {
-        Some(rels) => Ok(related(pkg, &Document::parse(rels, &name)?, part, kinds)),
+        Some(rels) => Ok(read_relations(
+            pkg,
+            &Document::parse(rels, &name)?,
+            part,
+            kinds,
+        )),
         None => Ok(Vec::new()),
     }
 }
 
 /// The parts that `rels`, the relationships of `part`, name for one of `kinds`.
 fn related(pkg: &Package, rels: &Document, part: &str, kinds: &[&str]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
+    sorted_targets(read_relations(pkg, rels, part, kinds))
+}
+
+fn sorted_targets(relations: Vec<(String, String)>) -> Vec<String> {
+    let mut out: Vec<String> = relations.into_iter().map(|(_, target)| target).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn read_relations(
+    pkg: &Package,
+    rels: &Document,
+    part: &str,
+    kinds: &[&str],
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
     for rel in rels.root.elems() {
         let attr = |name: &[u8]| unescape(rel.attr(name).unwrap_or_default());
         let kind = attr(b"Type");
@@ -327,11 +403,10 @@ fn related(pkg: &Package, rels: &Document, part: &str, kinds: &[&str]) -> Vec<St
             }
         }
         let target = path.join("/");
-        if pkg.get_part(&target).is_some() && !out.contains(&target) {
-            out.push(target);
+        if pkg.get_part(&target).is_some() {
+            out.push((attr(b"Id"), target));
         }
     }
-    out.sort();
     out
 }
 
@@ -1519,6 +1594,12 @@ mod tests {
             let expected = format!("<w:p>{}</w:p>", caption(dot, "Tabelle "));
             assert_eq!(body(&story), expected);
         }
+        // A number directly behind a word, which is another one in the translation.
+        let source = format!("{}{}", t("Page"), field("PAGE", "7"));
+        assert_eq!(
+            translate(&source, "Seite7", "Page7=Seite7"),
+            format!("{}{}", t("Seite"), field("PAGE", "7"))
+        );
         // A link field does have a text to translate.
         let source = format!("{}{}", t("Go "), field(" HYPERLINK \"u\"", "home"));
         assert_eq!(

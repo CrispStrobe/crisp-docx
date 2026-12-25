@@ -20,6 +20,10 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
 - `crisp-translate` also translates the text in charts and SmartArt
   (`Story::drawing_parts` in core), the workbooks behind charts (`update_chart_data`),
   the descriptions of images and tables, and the hints in content controls.
+- `crisp-translate --previous SOURCE TRANSLATION` translates a new version of a
+  document. Unchanged paragraphs keep their translation with all corrections and are
+  not sent to the provider. `matching_parts` and `Story::paragraph_ids` (core) help to
+  compare two versions.
 - `crisp-translate` also translates comments. `--skip-comments` leaves them out.
 - `crisp-translate` updates the data that content controls show
   (`update_bound_text` in core). Word otherwise put the old title back onto a cover
@@ -122,6 +126,8 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
   write them, counted as empty.
 - Elements nested thousands of levels deep, as in files made for attacks, could crash
   the program. More than 500 levels are an error now.
+- A field with a number directly behind a word, such as "Page1", had the number twice
+  in the translation.
 - New properties of a run, such as the direction or the language, stood after effects
   such as `w14:shadow`, where the schema does not allow them.
 - A recorded change of formatting got the same id twice if the translation needs it
