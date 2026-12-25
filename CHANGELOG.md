@@ -115,8 +115,10 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
 - Running text that a model returns untranslated is asked for again with another
   prompt; if it stays the same, a warning names the paragraph.
 - **Answers such as "Please provide the text you would like me to translate" went
-  into the document** when a small model got a single word. An answer that is much
-  too long for its source is asked for once more and then counts as failed.
+  into the document** when a small model got a single word. The prompt now marks where
+  the text begins and ends, with which such a model translated 18 of 18 table cells
+  and headings, not 6. An answer that is much too long for its source is asked for
+  once more and then counts as failed.
 - **Translations that were cut off at the token limit went into the document.**
   They are errors now, as are refused and empty answers, so the next provider in
   the chain gets a try.

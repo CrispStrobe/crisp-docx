@@ -212,7 +212,14 @@ fn check(
     text: &str,
     result: Result<String, Error>,
 ) -> Result<String, Error> {
-    let out = result?;
+    let mut out = result?;
+    // Some models repeat the marks of the prompt.
+    let bare = out.trim();
+    let bare = bare.strip_prefix("<text>").unwrap_or(bare);
+    let bare = bare.strip_suffix("</text>").unwrap_or(bare);
+    if bare.len() < out.trim().len() && !text.contains("<text>") && !text.contains("</text>") {
+        out = bare.to_string();
+    }
     if text.trim().is_empty() {
         return Ok(out);
     }
@@ -268,6 +275,11 @@ mod tests {
         assert!(of("GmbH", "Gesellschaft mit beschränkter Haftung").is_ok());
         assert!(of("中华人民共和国", "The People's Republic of China").is_ok());
         assert!(matches!(of("Source", " \n"), Err(Error::Empty(_))));
+        assert!(matches!(
+            of("Source", "<text></text>"),
+            Err(Error::Empty(_))
+        ));
+        assert_eq!(of("Source", " <text>Quelle</text>\n").unwrap(), "Quelle");
         let asked =
             "Please provide the text you would like me to translate from English to Arabic.";
         let err = of("Source", asked).unwrap_err();

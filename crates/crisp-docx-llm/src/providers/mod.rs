@@ -417,9 +417,12 @@ pub fn build_translation_prompt(
     };
     let src_name = &src.name;
     let tgt_name = &tgt.name;
+    // Without the marks, small models take a single word for a part of the request
+    // and ask for the text.
     format!(
-        "Translate the following text from {src_name} to {tgt_name}. {clause} \
-         Return ONLY the translation:\n\n{text}"
+        "Translate the text between <text> and </text> from {src_name} to {tgt_name}. {clause} \
+         It may be a single word, a heading or part of a sentence. Return ONLY the translation, \
+         without the tags and without comments.\n\n<text>{text}</text>"
     )
 }
 
