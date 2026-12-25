@@ -2,6 +2,8 @@
 //! 1.3". Models call one of them "Abbildung" and the next one "Bild", so one is
 //! translated and the others follow it.
 
+use std::collections::HashMap;
+
 /// The words and the number of a label; what they have in common is the words.
 fn split(text: &str) -> Option<(&str, &str)> {
     let (words, number) = text.trim().rsplit_once(char::is_whitespace)?;
@@ -38,6 +40,29 @@ pub fn follow(text: &str, other: &str, translation: &str) -> Option<String> {
     };
     let (before, after) = (&translation[..at], &translation[at + old.len()..]);
     Some(format!("{before}{number}{after}"))
+}
+
+/// The words that a label or a caption begins with, in the source and in the
+/// translation: ("Table", "Tableau") for "Table 1: Costs" and "Tableau 1 : Coûts".
+/// `None` if the translation does not begin with words and the same number.
+pub fn translated_words<'a>(text: &'a str, translation: &'a str) -> Option<(&'a str, &'a str)> {
+    let label = |text| split(text).or_else(|| caption(text));
+    let ((words, number), (new_words, new_number)) = (label(text)?, label(translation)?);
+    (number == new_number).then_some((words, new_words))
+}
+
+/// For each kind of label in `labels`, given as [`translated_words`], the words that
+/// most of them have in the translation, or the first ones if several are as common.
+pub fn common_words<'a>(labels: &[(&'a str, &'a str)]) -> HashMap<&'a str, &'a str> {
+    let count = |label| labels.iter().filter(|other| *other == label).count();
+    let mut common: HashMap<&str, (&str, usize)> = HashMap::new();
+    for label in labels {
+        let (best, most) = common.entry(label.0).or_insert((label.1, 0));
+        if count(label) > *most {
+            (*best, *most) = (label.1, count(label));
+        }
+    }
+    common.into_iter().map(|(k, (best, _))| (k, best)).collect()
 }
 
 /// Where `number` is in `text` and not a part of a longer number or a word.
@@ -181,6 +206,33 @@ mod tests {
         assert_eq!(leader(&wars), None);
         let prices = [("Total 1.5", "Gesamt 1,5"), ("Total 2.5", "Gesamt 2,5")];
         assert_eq!(leader(&prices), None);
+    }
+
+    #[test]
+    fn captions_get_the_most_common_words() {
+        assert_eq!(
+            translated_words("Table 1: Costs", "Tableau 1 : Coûts"),
+            Some(("Table", "Tableau"))
+        );
+        assert_eq!(
+            translated_words("Table 1", "Tableau 1"),
+            Some(("Table", "Tableau"))
+        );
+        for (text, translation) in [
+            (
+                "World War 1: A history",
+                "Erster Weltkrieg: Eine Geschichte",
+            ),
+            ("Table 1: Costs", "Tableau 2 : Coûts"),
+            ("Table 1 shows costs", "Table 1 montre"),
+            ("Costs: Table 1", "Coûts : Table 1"),
+        ] {
+            assert_eq!(translated_words(text, translation), None, "{text}");
+        }
+        let (a, b, c) = (("Table", "Tableau"), ("Table", "Table"), ("Box", "Boîte"));
+        assert_eq!(common_words(&[a, b, c, b, a])["Table"], "Tableau");
+        assert_eq!(common_words(&[a, b, c, b])["Table"], "Table");
+        assert_eq!(common_words(&[a, b, c, b])["Box"], "Boîte");
     }
 
     #[test]

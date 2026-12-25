@@ -352,6 +352,7 @@ async fn main() -> Result<ExitCode> {
         }
     }
     agree_on_labels(&texts, &mut progress)?;
+    agree_on_captions(&texts, &mut progress)?;
     restore_references(&texts, &mut progress)?;
     let known = |piece: &str| match numbers.get(piece) {
         Some(number) => Some(number.as_str()),
@@ -558,6 +559,33 @@ fn agree_on_labels(texts: &[&str], progress: &mut Progress) -> Result<()> {
         for (text, new) in changed {
             progress.add(text, new)?;
         }
+    }
+    Ok(())
+}
+
+/// Give labels and captions in `progress` of the same kind the same words. A model
+/// wrote "Tableau 1 : ..." and "Table 2 : ..." for two tables.
+fn agree_on_captions(texts: &[&str], progress: &mut Progress) -> Result<()> {
+    let mut changed: Vec<(&str, String)> = Vec::new();
+    {
+        let labels: Vec<(&str, &str, (&str, &str))> = texts
+            .iter()
+            .filter_map(|&text| {
+                let translation = progress.get(text)?;
+                let words = labels::translated_words(text, translation)?;
+                Some((text, translation, words))
+            })
+            .collect();
+        let words: Vec<(&str, &str)> = labels.iter().map(|label| label.2).collect();
+        let common = labels::common_words(&words);
+        for (text, translation, (kind, old)) in labels {
+            if common[kind] != old {
+                changed.push((text, translation.replacen(old, common[kind], 1)));
+            }
+        }
+    }
+    for (text, new) in changed {
+        progress.add(text, new)?;
     }
     Ok(())
 }

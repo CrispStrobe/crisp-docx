@@ -120,6 +120,8 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
   get the same word and the same kind of number. A model called one of them
   "Abbildung" and the next "Bild", or wrote "Abbildung 0,1" next to "Abbildung 1.1".
   References in the text, such as "(figure 0.1)", keep the number of their label.
+  Captions such as "Table 2: Costs" begin with the same word, too: a model wrote
+  "Tableau 1" and "Table 2" in one French document.
 - **Caption numbers were doubled**, "1.1.11" instead of "1.1", if chapter and number
   are fields of their own. Numbers written with a comma now work, too.
 - Paragraphs that are only a web address are no longer sent to the model, which
