@@ -95,7 +95,7 @@ impl Provider for OpenAiProvider {
         tgt: &Language,
         opts: &TranslateOptions,
     ) -> Result<String, Error> {
-        let prompt = build_translation_prompt(text, src, tgt, opts.prompt_style);
+        let prompt = build_translation_prompt(text, src, tgt, opts);
         let url = format!("{}/chat/completions", self.base_url);
         let body = ChatRequest {
             model: &self.model,

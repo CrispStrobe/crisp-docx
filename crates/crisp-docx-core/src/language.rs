@@ -13,7 +13,15 @@ use crate::xml_tree::{unescape, Document, Elem, Node};
 /// Mark text that is marked as `from` as `to`, and make `to` the default.
 /// Both are language tags such as `en-US`; only the language of `from` counts,
 /// not its region. Without `from` it is the language of the document so far.
-pub fn set_language(pkg: &mut Package, from: Option<&str>, to: &str) -> Result<()> {
+///
+/// The parts in `keep` are not translated: their text is marked as `from`, since
+/// the default no longer says so.
+pub fn set_language(
+    pkg: &mut Package,
+    from: Option<&str>,
+    to: &str,
+    keep: &[String],
+) -> Result<()> {
     let slot = slot(to);
     let mut styles = parse(pkg, PART_STYLES)?;
 
@@ -28,8 +36,13 @@ pub fn set_language(pkg: &mut Package, from: Option<&str>, to: &str) -> Result<(
     let old = from
         .filter(|from| self::slot(from) == slot)
         .map(str::to_string)
-        .or(default)
+        .or(default.clone())
         .unwrap_or_else(|| "en-US".into());
+    // The same language, but perhaps with another region.
+    let kept = default
+        .filter(|tag| language(tag) == language(&old))
+        .unwrap_or_else(|| old.clone());
+    let mut own_language: Vec<Vec<u8>> = Vec::new();
     let replace = |e: &mut Elem| {
         let is_old = |tag: &[u8]| language(&unescape(tag)) == language(&old);
         if e.name == b"w:lang" && e.attr(slot).is_some_and(is_old) {
@@ -38,24 +51,45 @@ pub fn set_language(pkg: &mut Package, from: Option<&str>, to: &str) -> Result<(
     };
 
     if let Some(doc) = &mut styles {
+        for style in doc.root.elems() {
+            let lang = style.child(b"w:rPr").and_then(|r| r.child(b"w:lang"));
+            if lang.is_some_and(|l| l.attr(slot).is_some()) {
+                own_language.extend(style.attr(b"w:styleId").map(<[u8]>::to_vec));
+            }
+        }
         each_elem(&mut doc.root, &replace);
         if doc.root.name == b"w:styles" {
             let defaults = child_before(&mut doc.root, b"w:docDefaults", |_| true);
             let defaults = child_before(defaults, b"w:rPrDefault", |_| true);
             let rpr = child_before(defaults, b"w:rPr", |_| false);
-            let follows = |e: &Elem| {
-                matches!(
-                    e.name.as_slice(),
-                    b"w:eastAsianLayout" | b"w:specVanish" | b"w:oMath"
-                )
-            };
-            child_before(rpr, b"w:lang", follows).set_attr(slot, to);
+            child_before(rpr, b"w:lang", follows_lang).set_attr(slot, to);
         }
         pkg.set_part(PART_STYLES, doc.to_bytes());
     }
+    let mark = |e: &mut Elem| {
+        if e.name != b"w:r" || e.child(b"w:t").is_none() {
+            return;
+        }
+        let style = e.child(b"w:rPr").and_then(|r| r.child(b"w:rStyle"));
+        let style = style.and_then(|s| s.attr(b"w:val")).unwrap_or_default();
+        if own_language.iter().any(|id| id == style) {
+            return;
+        }
+        let rpr = child_before(e, b"w:rPr", |_| true);
+        let lang = child_before(rpr, b"w:lang", follows_lang);
+        if lang.attr(slot).is_none() {
+            lang.set_attr(slot, &kept);
+        }
+    };
+    // A language in another script does not change what the old text counts as.
+    let same_script = from.map_or(true, |from| self::slot(from) == slot);
     for part in Story::parts(pkg)? {
         if let Some(mut doc) = parse(pkg, &part)? {
-            each_elem(&mut doc.root, &replace);
+            if !keep.contains(&part) {
+                each_elem(&mut doc.root, &replace);
+            } else if same_script {
+                each_elem(&mut doc.root, &mark);
+            }
             pkg.set_part(&part, doc.to_bytes());
         }
     }
@@ -74,6 +108,16 @@ pub fn set_language(pkg: &mut Package, from: Option<&str>, to: &str) -> Result<(
 fn parse(pkg: &Package, part: &str) -> Result<Option<Document>> {
     let bytes = pkg.get_part(part);
     bytes.map(|b| Document::parse(b, part)).transpose()
+}
+
+/// What has to stand after `w:lang` in `w:rPr`.
+fn follows_lang(e: &Elem) -> bool {
+    // Extensions such as `w14:shadow` come after all others.
+    e.prefix() != b"w"
+        || matches!(
+            e.name.as_slice(),
+            b"w:eastAsianLayout" | b"w:specVanish" | b"w:oMath" | b"w:rPrChange"
+        )
 }
 
 /// `de` for `de-AT`. The two forms of Norwegian count as one.
@@ -124,6 +168,7 @@ fn child_before<'a>(e: &'a mut Elem, name: &[u8], follows: impl Fn(&Elem) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::direction::is_right_to_left;
     use crate::ns::PART_DOCUMENT;
 
     fn wrap(root: &str, xml: &str) -> Vec<u8> {
@@ -141,7 +186,7 @@ mod tests {
         for ((part, root), xml) in names.into_iter().zip(parts) {
             pkg.set_part(part, wrap(root, xml));
         }
-        set_language(&mut pkg, from, to).unwrap();
+        set_language(&mut pkg, from, to, &[]).unwrap();
         names.map(|(part, root)| {
             let xml = String::from_utf8(pkg.get_part(part).unwrap().to_vec()).unwrap();
             let start = xml.find('>').unwrap() + 1;
@@ -151,6 +196,14 @@ mod tests {
     }
 
     const DEFAULTS: &str = r#"<w:docDefaults><w:rPrDefault><w:rPr><w:lang w:val="en-US" w:eastAsia="ja-JP" w:bidi="ar-SA"/></w:rPr></w:rPrDefault></w:docDefaults>"#;
+
+    #[test]
+    fn marks_go_before_extensions() {
+        let mut doc = Document::parse(b"<w:rPr><w:b/><w14:shadow/></w:rPr>", "x").unwrap();
+        child_before(&mut doc.root, b"w:lang", follows_lang);
+        let xml = String::from_utf8(doc.to_bytes()).unwrap();
+        assert_eq!(xml, "<w:rPr><w:b/><w:lang/><w14:shadow/></w:rPr>");
+    }
 
     #[test]
     fn marks_of_the_source_language_change_and_others_stay() {
@@ -209,9 +262,53 @@ mod tests {
         let mut pkg = Package::new();
         let text = wrap("document", r#"<w:lang w:val="en-US"/>"#);
         pkg.set_part(PART_DOCUMENT, text);
-        set_language(&mut pkg, None, "de-DE").unwrap();
+        set_language(&mut pkg, None, "de-DE", &[]).unwrap();
         let text = wrap("document", r#"<w:lang w:val="de-DE"/>"#);
         assert_eq!(pkg.get_part(PART_DOCUMENT), Some(text.as_slice()));
         assert_eq!(pkg.parts().count(), 1);
+    }
+
+    #[test]
+    fn parts_that_stay_are_marked_as_the_old_language() {
+        const NOTES: &str = "word/footnotes.xml";
+        let turn = |from: &str, to: &str, defaults: &str| {
+            let mut pkg = Package::new();
+            pkg.set_part(
+                PART_DOCUMENT,
+                wrap("document", r#"<w:lang w:val="en-GB"/>"#),
+            );
+            let rels = r#"<Relationships><Relationship Type="x/footnotes" Target="footnotes.xml"/></Relationships>"#;
+            pkg.set_part(crate::ns::PART_DOCUMENT_RELS, rels.as_bytes().to_vec());
+            let latin =
+                r#"<w:style w:styleId="Latin"><w:rPr><w:lang w:val="la-Latn"/></w:rPr></w:style>"#;
+            pkg.set_part(PART_STYLES, wrap("styles", &format!("{defaults}{latin}")));
+            let notes = concat!(
+                "<w:r><w:footnoteRef/></w:r><w:r><w:t>a</w:t></w:r>",
+                r#"<w:r><w:rPr><w:b/><w:lang w:val="fr-FR"/></w:rPr><w:t>b</w:t></w:r>"#,
+                r#"<w:r><w:rPr><w:rStyle w:val="Latin"/></w:rPr><w:t>c</w:t></w:r>"#,
+            );
+            pkg.set_part(NOTES, wrap("footnotes", notes));
+            set_language(&mut pkg, Some(from), to, &[NOTES.to_string()]).unwrap();
+            let doc = String::from_utf8(pkg.get_part(PART_DOCUMENT).unwrap().to_vec()).unwrap();
+            assert_eq!(doc.contains(to), !is_right_to_left(to));
+            (
+                pkg.get_part(NOTES).unwrap().to_vec(),
+                wrap("footnotes", notes),
+            )
+        };
+        let marked = |notes: Vec<u8>, tag: &str| {
+            let mark = format!(r#"<w:r><w:rPr><w:lang w:val="{tag}"/></w:rPr><w:t>a"#);
+            String::from_utf8(notes)
+                .unwrap()
+                .replace("<w:r><w:t>a", &mark)
+        };
+        let british = DEFAULTS.replace("en-US", "en-GB");
+        let (after, before) = turn("en-US", "de-DE", &british);
+        assert_eq!(String::from_utf8(after).unwrap(), marked(before, "en-GB"));
+        let (after, before) = turn("en-US", "de-DE", "");
+        assert_eq!(String::from_utf8(after).unwrap(), marked(before, "en-US"));
+        // Latin text next to Hebrew text keeps its default.
+        let (after, before) = turn("en-US", "he-IL", DEFAULTS);
+        assert_eq!(after, before);
     }
 }

@@ -12,6 +12,11 @@ use quick_xml::reader::Reader;
 
 use crate::error::{Error, Result};
 
+/// How deep elements may be nested. The functions that walk the tree call
+/// themselves for each level, and the stack of a program on Windows is only 1 MB.
+/// A table in a table adds three levels; documents have a few dozen.
+const MAX_DEPTH: usize = 500;
+
 /// A node of the tree.
 #[derive(Debug, Clone)]
 pub enum Node {
@@ -190,6 +195,11 @@ impl Document {
             let node: Option<Node> = match ev {
                 Event::Eof => break,
                 Event::Start(e) => {
+                    if stack.len() >= MAX_DEPTH {
+                        return Err(Error::Step(format!(
+                            "{part}: elements are nested more than {MAX_DEPTH} levels deep"
+                        )));
+                    }
                     let mut el = Elem::new(e.name().as_ref().to_vec());
                     el.self_closing = false;
                     for a in e.attributes().with_checks(false) {

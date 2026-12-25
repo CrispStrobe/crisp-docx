@@ -9,7 +9,9 @@
 
 use crisp_docx_llm::{Error, LlmTranslator, ProviderConfig, ProviderKind};
 use serde_json::json;
-use wiremock::matchers::{body_partial_json, header, header_exists, method, path};
+use wiremock::matchers::{
+    body_partial_json, body_string_contains, header, header_exists, method, path,
+};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[tokio::test]
@@ -142,6 +144,11 @@ async fn ollama_request_shape_and_response_parsing() {
         .await
         .unwrap();
     assert_eq!(out, "Hallo.");
+    let sent = &server.received_requests().await.unwrap()[0];
+    let sent: serde_json::Value = serde_json::from_slice(&sent.body).unwrap();
+    // Without it the model runs at 0.8 or higher.
+    let temperature = sent["options"]["temperature"].as_f64().unwrap();
+    assert!((temperature - 0.3).abs() < 1e-6);
 }
 
 #[tokio::test]
@@ -557,4 +564,96 @@ async fn cut_off_refused_and_empty_answers_are_errors() {
         let error = translate(kind, &server).await.unwrap_err();
         assert!(error.to_string().contains(expected), "{kind:?}: {error}");
     }
+}
+
+#[tokio::test]
+async fn an_answer_that_asks_for_the_text_is_no_translation() {
+    let chat = "Please provide the text you would like me to translate from English to German.";
+    for (times, expected) in [(1, Some("Hallo.")), (2, None)] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(openai_answer(chat, "stop"))
+            .up_to_n_times(times)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(openai_answer("Hallo.", "stop"))
+            .mount(&server)
+            .await;
+        let result = translate(ProviderKind::OpenAi, &server).await;
+        match expected {
+            Some(text) => assert_eq!(result.unwrap(), text),
+            None => assert!(result.unwrap_err().to_string().contains("Please provide")),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_text_that_comes_back_unchanged_is_asked_for_in_another_way() {
+    let text = "Resources refer to the material conditions of a person.";
+    let german = "Ressourcen sind die materiellen Bedingungen einer Person.";
+    for (second, expected) in [(german, german), (text, text), ("", text)] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_string_contains("Preserve the word order"))
+            .respond_with(openai_answer(text, "stop"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(body_string_contains("natural, fluent"))
+            .respond_with(openai_answer(second, "stop"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let translator = LlmTranslator::new()
+            .add_provider(provider(ProviderKind::OpenAi, &server))
+            .unwrap();
+        let out = translator.translate_text(text, "English", "German").await;
+        assert_eq!(out.unwrap(), expected);
+    }
+}
+
+#[tokio::test]
+async fn terms_of_the_glossary() {
+    use crisp_docx_llm::{Glossary, TranslateOptions};
+    let server = MockServer::start().await;
+    let answer = |text: &str| {
+        ResponseTemplate::new(200).set_body_json(json!({"response": text, "done": true}))
+    };
+    // The first answer does not use the term, the second one does.
+    Mock::given(method("POST"))
+        .respond_with(answer("Der Kater schläft."))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(answer("Die Katze schläft."))
+        .mount(&server)
+        .await;
+    let translator = LlmTranslator::new()
+        .with_options(TranslateOptions {
+            glossary: Glossary::parse("cat\tKatze").unwrap(),
+            ..Default::default()
+        })
+        .add_provider(ProviderConfig {
+            kind: ProviderKind::Ollama,
+            api_key: None,
+            model: "m".into(),
+            base_url: Some(server.uri()),
+        })
+        .unwrap();
+    let translate = |text| translator.translate_text(text, "English", "German");
+    assert_eq!(
+        translate("The cat sleeps.").await.unwrap(),
+        "Die Katze schläft."
+    );
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    for request in &requests {
+        assert!(String::from_utf8_lossy(&request.body).contains(r"cat = Katze\n"));
+    }
+    // Nothing but the term: no request.
+    assert_eq!(translate("Cat").await.unwrap(), "Katze");
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
 }

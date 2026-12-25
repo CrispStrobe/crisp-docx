@@ -28,10 +28,17 @@ use clap::{Parser, ValueEnum};
 
 use crisp_docx_align::{estimate_links, word_ranges};
 use crisp_docx_core::ns::PART_DOCUMENT;
-use crisp_docx_core::{Story, Translation, WordLinks};
-use crisp_docx_llm::{Language, LlmTranslator, ProviderConfig, ProviderKind};
+use crisp_docx_core::{is_right_to_left, Story, Translation, WordLinks};
+use crisp_docx_llm::{
+    is_untranslated, Glossary, Language, LlmTranslator, ProviderConfig, ProviderKind,
+    TranslateOptions,
+};
 
+mod labels;
+mod numbers;
+mod pieces;
 mod progress;
+use numbers::NumberFormat;
 use progress::Progress;
 
 /// Exit code if the output was written but some paragraphs are not translated.
@@ -69,6 +76,20 @@ struct Cli {
     /// `--target-lang`.
     #[arg(long, value_name = "TAG")]
     target_locale: Option<String>,
+
+    /// Leave footnotes and endnotes in the source language. They are often
+    /// references, which should stay as they are.
+    #[arg(long)]
+    skip_notes: bool,
+
+    /// Leave comments in the source language. They are not sent to the provider then.
+    #[arg(long)]
+    skip_comments: bool,
+
+    /// Terms with a fixed translation: a text file with one per line, the term,
+    /// a tab or `=`, and its translation. A term alone stays as it is.
+    #[arg(long, value_name = "FILE")]
+    glossary: Option<PathBuf>,
 
     /// LLM provider. Multiple `--provider` flags chain as fallbacks
     /// (first one tried first). When omitted, all providers whose API key
@@ -176,6 +197,17 @@ async fn main() -> Result<ExitCode> {
         };
     }
 
+    let glossary = match &cli.glossary {
+        Some(path) => {
+            let list = std::fs::read_to_string(path)
+                .with_context(|| format!("reading {}", path.display()))?;
+            Glossary::parse(&list)
+                .map_err(anyhow::Error::msg)
+                .with_context(|| format!("glossary {}", path.display()))?
+        }
+        None => Glossary::default(),
+    };
+
     // ── Step 1: open the package and extract paragraphs ───────────────
     let mut pkg = crisp_docx_core::open(&cli.input)
         .with_context(|| format!("opening {}", cli.input.display()))?;
@@ -183,9 +215,24 @@ async fn main() -> Result<ExitCode> {
     let mut paragraphs: Vec<String> = Vec::new();
     // Name of each paragraph for messages: "12", "footnotes.xml 3".
     let mut names: Vec<String> = Vec::new();
-    for part in Story::parts(&pkg).context("reading the parts of the document")? {
+    let mut skipped: Vec<String> = Vec::new();
+    let mut parts = Story::parts(&pkg).context("reading the parts of the document")?;
+    let mut drawings: Vec<String> = Vec::new();
+    for part in &parts {
+        let of_part = Story::drawing_parts(&pkg, part)
+            .with_context(|| format!("reading the charts of {part}"))?;
+        drawings.extend(of_part.into_iter().filter(|p| !parts.contains(p)));
+    }
+    drawings.sort();
+    drawings.dedup();
+    parts.extend(drawings);
+    for part in parts {
         let story =
             Story::open(&pkg, &part).with_context(|| format!("reading paragraphs from {part}"))?;
+        if cli.skip_notes && story.is_notes() || cli.skip_comments && story.is_comments() {
+            skipped.push(part);
+            continue;
+        }
         let texts = story.texts();
         names.extend((0..texts.len()).map(|i| match part.strip_prefix("word/") {
             _ if part == PART_DOCUMENT => format!("{i:03}"),
@@ -208,6 +255,10 @@ async fn main() -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
+    if paragraphs.iter().all(|text| text.trim().is_empty()) {
+        eprintln!("warning: found no text in {}", cli.input.display());
+    }
+
     // ── Step 2: build the LLM translator ──────────────────────────────
     let mut chosen = cli.provider.clone();
     if chosen.is_empty() {
@@ -220,7 +271,10 @@ async fn main() -> Result<ExitCode> {
         );
     }
 
-    let mut translator = LlmTranslator::new();
+    let mut translator = LlmTranslator::new().with_options(TranslateOptions {
+        glossary: glossary.clone(),
+        ..Default::default()
+    });
     for (i, p) in chosen.iter().enumerate() {
         let cfg = build_provider_config(*p, if i == 0 { cli.model.clone() } else { None })?;
         translator = translator
@@ -228,6 +282,12 @@ async fn main() -> Result<ExitCode> {
             .context("instantiating provider")?;
     }
     info!("translator chain: {:?}", translator.provider_names());
+    if !glossary.terms().is_empty() && translator.provider_names().contains(&"nmt") {
+        eprintln!(
+            "warning: the offline translation model uses the glossary only for texts that are \
+             a term and nothing else"
+        );
+    }
 
     // Before the translations, which take time and may cost money.
     #[cfg(feature = "align")]
@@ -241,15 +301,40 @@ async fn main() -> Result<ExitCode> {
     // Paragraphs without words, such as an image or a page break, stay as they
     // are. A model that gets an empty text answers with something of its own.
     let with_words: Vec<usize> = (0..paragraphs.len())
-        .filter(|&i| paragraphs[i].contains(char::is_alphanumeric))
+        .filter(|&i| !pieces::pieces(&paragraphs[i]).is_empty())
         .collect();
     // Send equal texts once. Word stores text boxes twice, for old versions.
     let mut seen = HashSet::new();
-    let mut texts: Vec<&str> = with_words.iter().map(|&i| paragraphs[i].trim()).collect();
+    let mut texts: Vec<&str> = with_words
+        .iter()
+        .flat_map(|&i| pieces::pieces(&paragraphs[i]))
+        .collect();
     texts.retain(|text| seen.insert(*text));
 
-    let progress = Progress::open(&cli.output, &cli.source_lang, &cli.target_lang)?;
-    texts.retain(|text| progress.get(text).is_none());
+    // Numbers alone need no model if both languages are known.
+    let source_locale = Language::locale(&cli.source_lang);
+    let target_locale = cli
+        .target_locale
+        .clone()
+        .or_else(|| Language::locale(&cli.target_lang));
+    let format = |tag: &Option<String>| tag.as_deref().and_then(NumberFormat::of);
+    let mut converted: HashMap<&str, String> = HashMap::new();
+    if let (Some(from), Some(to)) = (format(&source_locale), format(&target_locale)) {
+        texts.retain(|text| match numbers::convert(text, from, to) {
+            Some(number) => {
+                converted.insert(text, number);
+                false
+            }
+            None => true,
+        });
+    }
+
+    let mut progress = Progress::open(
+        &cli.output,
+        &cli.source_lang,
+        &cli.target_lang,
+        glossary.clone(),
+    )?;
     if progress.len() > 0 {
         info!(
             "continuing with {} translation(s) from {}",
@@ -262,23 +347,76 @@ async fn main() -> Result<ExitCode> {
     let keep_order = aligner.is_some();
     #[cfg(not(feature = "align"))]
     let keep_order = false;
-    let (progress, errors) = translate_all(&translator, &texts, progress, keep_order, &cli).await?;
+    // Of labels such as "Figure 1.2" one goes first and the others follow it.
+    // Those that cannot are translated on their own.
+    follow_labels(&texts, &mut progress)?;
+    let mut seen = HashSet::new();
+    let first: Vec<&str> = texts
+        .iter()
+        .copied()
+        .filter(|text| progress.get(text).is_none())
+        .filter(|text| labels::words(text).map_or(true, |words| seen.insert(words)))
+        .collect();
+    let (mut progress, mut errors) =
+        translate_all(&translator, &first, progress, keep_order, &cli).await?;
+    follow_labels(&texts, &mut progress)?;
+    let is_tried = |text: &&str| progress.get(text).is_some() || errors.contains_key(text);
+    if first.iter().all(is_tried) {
+        let rest: Vec<&str> = texts.iter().copied().filter(|t| !is_tried(t)).collect();
+        if !rest.is_empty() {
+            let (all, more) = translate_all(&translator, &rest, progress, keep_order, &cli).await?;
+            progress = all;
+            errors.extend(more);
+        }
+    }
+    agree_on_labels(&texts, &mut progress)?;
+    agree_on_captions(&texts, &mut progress)?;
+    restore_references(&texts, &mut progress)?;
+    let known = |piece: &str| match converted.get(piece) {
+        Some(number) => Some(number.as_str()),
+        None => progress.get(piece),
+    };
 
     let mut translations: Vec<Option<Translation>> = vec![None; paragraphs.len()];
     let mut succeeded = 0;
+    let mut untranslated = Vec::new();
+    let mut without_term: Vec<(&str, Vec<&str>)> = Vec::new();
+    let mut other_numbers: Vec<String> = Vec::new();
     for &i in &with_words {
         let name = &names[i];
-        let text = paragraphs[i].trim();
-        let Some(text) = progress.get(text).map(str::to_string) else {
-            if let Some(e) = errors.get(text) {
-                eprintln!(
-                    "warning: paragraph {name}: not translated, keeping the source text: {e}"
-                );
+        let source = &paragraphs[i];
+        let text = match pieces::replace(source, known) {
+            Ok(text) => text,
+            Err(piece) => {
+                if let Some(e) = errors.get(piece) {
+                    eprintln!(
+                        "warning: paragraph {name}: not translated, keeping the source text: {e}"
+                    );
+                }
+                continue;
             }
-            continue;
         };
         succeeded += 1;
-        let source = &paragraphs[i];
+        if is_untranslated(source, &text) {
+            untranslated.push(name.as_str());
+        }
+        let (lost, new) = numbers::changed(source, &text);
+        if !lost.is_empty() {
+            other_numbers.push(format!("{name} lacks {}", lost.join(" and ")));
+        }
+        if !new.is_empty() {
+            other_numbers.push(format!(
+                "{name} has {}, which the source has not",
+                new.join(" and ")
+            ));
+        }
+        for term in glossary.unused(source, &text) {
+            let term = term.source.as_str();
+            match without_term.iter_mut().find(|(t, _)| *t == term) {
+                Some((_, names)) => names.push(name),
+                None => without_term.push((term, vec![name])),
+            }
+        }
 
         #[allow(unused_mut)]
         let mut links = estimate_links(source, &text);
@@ -306,8 +444,25 @@ async fn main() -> Result<ExitCode> {
         with_words.len()
     );
     let failed = with_words.len() - succeeded;
+    if !untranslated.is_empty() {
+        eprintln!(
+            "warning: the model returned {} paragraph(s) in the source language: {}",
+            untranslated.len(),
+            untranslated.join(", ")
+        );
+    }
+    for change in other_numbers {
+        eprintln!("warning: check the numbers: the translation of paragraph {change}");
+    }
+    for (term, names) in without_term {
+        eprintln!(
+            "warning: {term:?} is not translated as in the glossary in paragraph(s) {}",
+            names.join(", ")
+        );
+    }
 
     // ── Step 4: write back ────────────────────────────────────────────
+    let before = pkg.clone();
     let mut rest = translations.as_slice();
     for story in &mut stories {
         let (own, others) = rest.split_at(story.texts().len());
@@ -320,16 +475,52 @@ async fn main() -> Result<ExitCode> {
             .with_context(|| format!("writing the translation into {}", story.part()))?;
         story.save(&mut pkg);
     }
-    let locale = cli.target_locale.clone();
-    match locale.or_else(|| Language::locale(&cli.target_lang)) {
+    // Hints of empty content controls, which are in the text as well. Other building
+    // blocks are not part of the document and are not sent to the provider.
+    if let Some(part) = Story::glossary_part(&pkg).context("reading the parts of the document")? {
+        let mut story = Story::open(&pkg, &part).with_context(|| format!("reading {part}"))?;
+        let translations: Vec<Option<Translation>> = story
+            .texts()
+            .iter()
+            .map(|source| {
+                let is_text = !pieces::pieces(source).is_empty();
+                let text = is_text.then(|| pieces::replace(source, known).ok())??;
+                Some(Translation {
+                    words: WordLinks {
+                        src_words: word_ranges(source),
+                        tgt_words: word_ranges(&text),
+                        links: estimate_links(source, &text),
+                    },
+                    text,
+                    run_formatting: false,
+                })
+            })
+            .collect();
+        story
+            .translate(&translations)
+            .with_context(|| format!("writing the translation into {part}"))?;
+        story.save(&mut pkg);
+    }
+    crisp_docx_core::update_chart_data(&mut pkg, &before).context("updating the data of charts")?;
+    crisp_docx_core::update_bound_text(&mut pkg, &before)
+        .context("updating the data of content controls")?;
+    // Only if the title is a text of the document: nothing else goes to a provider.
+    crisp_docx_core::translate_title(&mut pkg, |title| pieces::replace(title, known).ok())
+        .context("translating the title in the file properties")?;
+    match target_locale {
         Some(to) => {
-            let from = Language::locale(&cli.source_lang);
-            crisp_docx_core::set_language(&mut pkg, from.as_deref(), &to)
+            let from = source_locale;
+            crisp_docx_core::set_language(&mut pkg, from.as_deref(), &to, &skipped)
                 .context("marking the text as the target language")?;
+            let right_to_left = is_right_to_left(&to);
+            if right_to_left || from.as_deref().is_some_and(is_right_to_left) {
+                crisp_docx_core::set_direction(&mut pkg, right_to_left)
+                    .context("changing the writing direction")?;
+            }
         }
         None => eprintln!(
             "warning: Word will check the spelling as before the translation, because the \
-             language tag of {:?} is not known. Set it with --target-locale, e.g. de-AT",
+             language tag of {:?} is not known. The writing direction stays, too. Set it with --target-locale, e.g. de-AT",
             cli.target_lang
         ),
     }
@@ -383,6 +574,102 @@ fn align_words(
     };
     eprintln!("warning: paragraph {paragraph}: formatting not carried over: {problem}");
     None
+}
+
+/// Add the labels among `texts` that can follow one in `progress`.
+fn follow_labels(texts: &[&str], progress: &mut Progress) -> Result<()> {
+    let is_label = |text: &&&str| labels::words(text).is_some();
+    let labels: Vec<&str> = texts.iter().filter(is_label).copied().collect();
+    let mut leaders: HashMap<&str, &str> = HashMap::new();
+    for &text in &labels {
+        if let (Some(words), true) = (labels::words(text), progress.get(text).is_some()) {
+            leaders.entry(words).or_insert(text);
+        }
+    }
+    for text in labels {
+        let leader = labels::words(text).and_then(|words| leaders.get(words));
+        if let (None, Some(leader)) = (progress.get(text), leader) {
+            let translation = progress.get(leader).unwrap_or_default();
+            if let Some(translation) = labels::follow(text, leader, translation) {
+                progress.add(text, translation)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Change the labels in `progress` that differ from most others with the same words.
+fn agree_on_labels(texts: &[&str], progress: &mut Progress) -> Result<()> {
+    let mut groups: HashMap<&str, Vec<&str>> = HashMap::new();
+    for &text in texts {
+        if let (Some(words), true) = (labels::words(text), progress.get(text).is_some()) {
+            groups.entry(words).or_default().push(text);
+        }
+    }
+    for group in groups.values() {
+        let translated: Vec<(&str, &str)> = group
+            .iter()
+            .filter_map(|&text| Some((text, progress.get(text)?)))
+            .collect();
+        let Some((leader, translation)) = labels::leader(&translated) else {
+            continue;
+        };
+        let changed: Vec<(&str, String)> = translated
+            .iter()
+            .filter_map(|&(text, old)| {
+                let new = labels::follow(text, leader, translation)?;
+                (new != old).then_some((text, new))
+            })
+            .collect();
+        for (text, new) in changed {
+            progress.add(text, new)?;
+        }
+    }
+    Ok(())
+}
+
+/// Give labels and captions in `progress` of the same kind the same words. A model
+/// wrote "Tableau 1 : ..." and "Table 2 : ..." for two tables.
+fn agree_on_captions(texts: &[&str], progress: &mut Progress) -> Result<()> {
+    let mut changed: Vec<(&str, String)> = Vec::new();
+    {
+        let labels: Vec<(&str, &str, (&str, &str))> = texts
+            .iter()
+            .filter_map(|&text| {
+                let translation = progress.get(text)?;
+                let words = labels::translated_words(text, translation)?;
+                Some((text, translation, words))
+            })
+            .collect();
+        let words: Vec<(&str, &str)> = labels.iter().map(|label| label.2).collect();
+        let common = labels::common_words(&words);
+        for (text, translation, (kind, old)) in labels {
+            if common[kind] != old {
+                changed.push((text, translation.replacen(old, common[kind], 1)));
+            }
+        }
+    }
+    for (text, new) in changed {
+        progress.add(text, new)?;
+    }
+    Ok(())
+}
+
+/// Give references to labels in `progress` the number that the label has.
+fn restore_references(texts: &[&str], progress: &mut Progress) -> Result<()> {
+    let mut labels = labels::References::default();
+    for &text in texts {
+        if let Some(translation) = progress.get(text) {
+            labels.add(text, translation);
+        }
+    }
+    for &text in texts {
+        let restored = progress.get(text).and_then(|t| labels.restore(text, t));
+        if let Some(new) = restored {
+            progress.add(text, new)?;
+        }
+    }
+    Ok(())
 }
 
 /// Translate `texts` and add them to `progress`. Returns the errors by text; a

@@ -17,6 +17,23 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
   until all is done. An output folder that cannot be written to is noticed before
   the first request.
 - `crisp-translate` also translates footnotes, endnotes, headers and footers.
+- `crisp-translate` also translates the text in charts and SmartArt
+  (`Story::drawing_parts` in core), the workbooks behind charts (`update_chart_data`),
+  the descriptions of images and tables, and the hints in content controls.
+- `crisp-translate` also translates comments. `--skip-comments` leaves them out.
+- `crisp-translate` updates the data that content controls show
+  (`update_bound_text` in core). Word otherwise put the old title back onto a cover
+  page when it opened the translation. A title in the file properties that is also
+  in the text is translated (`translate_title`).
+- `crisp-translate` warns if it finds no text in a document.
+- `crisp-translate --glossary FILE` fixes the translation of terms; `Glossary` and
+  `TranslateOptions::glossary` (llm) do so for other programs. If the glossary
+  changes, a continued run translates only the paragraphs with changed terms again.
+- `crisp-translate --skip-notes` leaves footnotes and endnotes in the source
+  language.
+- `crisp-translate` changes the writing direction for translations into and out of
+  Arabic, Hebrew, Persian, Urdu and other right-to-left languages
+  (`set_direction` in core): paragraphs, characters, table columns and sections.
 - `crisp-translate` accepts languages with a region, such as `de-AT`.
 - `crisp-translate` sends equal paragraphs to the model only once.
 - **Machine contract `crisp-docx/1`**: global `--json` on every subcommand
@@ -98,8 +115,47 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
   for PR wheels.
 
 ### Fixed
+- Documents whose main text is not `word/document.xml` but, for example,
+  `word/document2.xml`, as some versions of Word write it, or in another folder could
+  not be opened.
+- Documents with another prefix than `w:` for the elements of Word, as some XML tools
+  write them, counted as empty.
+- Elements nested thousands of levels deep, as in files made for attacks, could crash
+  the program. More than 500 levels are an error now.
+- New properties of a run, such as the direction or the language, stood after effects
+  such as `w14:shadow`, where the schema does not allow them.
+- A recorded change of formatting got the same id twice if the translation needs it
+  for two runs.
 - **A rate limit or a busy server left paragraphs untranslated.** Such requests
   are now retried, for as long as `Retry-After` says or 1, 2, 4 … seconds.
+- **Tables of contents lost their tabs in the translation**, because models turn
+  them into spaces. The parts between tabs are translated one by one now, so an
+  entry also reads like its heading.
+- `TranslateOptions::temperature` had no effect on Ollama.
+- **Numbers in table cells were written in two ways**, "17,9" and "14.1" in the same
+  German column, because the model got each alone. Numbers without words are now
+  converted without a model if the formats of both languages are known. Dates and
+  whatever else is no plain number stay as they are.
+- Labels that differ only in their number, such as "Figure 1.2" and "Figure 1.3",
+  get the same word and the same kind of number. A model called one of them
+  "Abbildung" and the next "Bild", or wrote "Abbildung 0,1" next to "Abbildung 1.1".
+  References in the text, such as "(figure 0.1)", keep the number of their label.
+  Captions such as "Table 2: Costs" begin with the same word, too: a model wrote
+  "Tableau 1" and "Table 2" in one French document.
+- `crisp-translate` warns if a translation lacks a number of its source or has another
+  one, and names the paragraph. "1,234.5" and "1.234,5" are the same. Numbers of two
+  digits count only if another one takes their place, single digits do not.
+- **Caption numbers were doubled**, "1.1.11" instead of "1.1", if chapter and number
+  are fields of their own. Numbers written with a comma now work, too.
+- Paragraphs that are only a web address are no longer sent to the model, which
+  answered that it cannot open it.
+- Running text that a model returns untranslated is asked for again with another
+  prompt; if it stays the same, a warning names the paragraph.
+- **Answers such as "Please provide the text you would like me to translate" went
+  into the document** when a small model got a single word. The prompt now marks where
+  the text begins and ends, with which such a model translated 18 of 18 table cells
+  and headings, not 6. An answer that is much too long for its source is asked for
+  once more and then counts as failed.
 - **Translations that were cut off at the token limit went into the document.**
   They are errors now, as are refused and empty answers, so the next provider in
   the chain gets a try.

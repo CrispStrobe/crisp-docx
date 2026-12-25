@@ -37,6 +37,12 @@ struct GenerateRequest<'a> {
     model: &'a str,
     prompt: &'a str,
     stream: bool,
+    options: GenerateOptions,
+}
+
+#[derive(Serialize)]
+struct GenerateOptions {
+    temperature: f32,
 }
 
 #[derive(Deserialize)]
@@ -59,12 +65,15 @@ impl Provider for OllamaProvider {
         tgt: &Language,
         opts: &TranslateOptions,
     ) -> Result<String, Error> {
-        let prompt = build_translation_prompt(text, src, tgt, opts.prompt_style);
+        let prompt = build_translation_prompt(text, src, tgt, opts);
         let url = format!("{}/generate", self.base_url);
         let body = GenerateRequest {
             model: &self.model,
             prompt: &prompt,
             stream: false,
+            options: GenerateOptions {
+                temperature: opts.temperature,
+            },
         };
         let request = self.http.post(&url).json(&body);
         let bytes = http::send("ollama", request, opts.retries).await?;

@@ -32,11 +32,13 @@
 #![warn(missing_docs)]
 
 mod error;
+mod glossary;
 mod providers;
 mod translator;
 
 pub use error::Error;
+pub use glossary::{Glossary, Term};
 pub use providers::{
     Language, ModelInfo, PromptStyle, Provider, ProviderConfig, ProviderKind, TranslateOptions,
 };
-pub use translator::LlmTranslator;
+pub use translator::{is_untranslated, LlmTranslator};
