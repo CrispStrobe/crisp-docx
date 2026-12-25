@@ -1,4 +1,4 @@
-//! What is emphasized in a paragraph: bold, italic, underlined and so on.
+//! What is emphasized in a paragraph: bold, italic, underlined, colored and so on.
 
 use crate::error::Result;
 use crate::steps::{ordered_child, Cx, RPR_ORDER};
@@ -14,14 +14,20 @@ const SWITCHES: [(&str, Option<&str>); 6] = [
     ("strike", None),
     ("dstrike", None),
 ];
-/// Properties with a value.
-const VALUES: [&str; 3] = ["highlight", "u", "vertAlign"];
+/// Properties with a value, and the attribute that has it.
+const VALUES: [(&str, &str); 5] = [
+    ("color", "w:val"),
+    ("highlight", "w:val"),
+    ("u", "w:val"),
+    ("shd", "w:fill"),
+    ("vertAlign", "w:val"),
+];
 
 /// The properties of a character with their values, `1` or `0` for the switches.
 type Format = Vec<(&'static str, String)>;
 
-/// The emphasized places of a paragraph, for one with the same text. Fonts, sizes and
-/// colors are not part of it, nor is what a style says.
+/// The emphasized places of a paragraph, for one with the same text. Fonts and
+/// sizes are not part of it, nor is what a style says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Emphasis {
     /// Without the white space around it.
@@ -130,19 +136,21 @@ fn text_of(e: &Elem) -> String {
 }
 
 fn read(rpr: &Elem) -> Format {
-    let value = |name: &str| {
+    let value = |name: &str, attr: &str| {
         let e = rpr.child(format!("w:{name}").as_bytes())?;
-        Some(e.attr(b"w:val").map(unescape))
+        Some(e.attr(attr.as_bytes()).map(unescape))
     };
     let mut out = Format::new();
     for (name, _) in SWITCHES {
-        if let Some(value) = value(name) {
+        if let Some(value) = value(name, "w:val") {
             let is_off = matches!(value.as_deref(), Some("0" | "false" | "off"));
             out.push((name, if is_off { "0" } else { "1" }.into()));
         }
     }
-    for name in VALUES {
-        out.extend(value(name).flatten().map(|value| (name, value)));
+    for (name, attr) in VALUES {
+        // Some programs write "auto" where there is no color.
+        let value = value(name, attr).flatten().filter(|v| v != "auto");
+        out.extend(value.map(|value| (name, value)));
     }
     out
 }
@@ -153,7 +161,11 @@ fn set(rpr: &mut Elem, cx: &Cx, format: &Format) {
             let e = ordered_child(rpr, cx, name, RPR_ORDER);
             // The color of an underline, for example, belongs to the old value.
             e.attrs.clear();
-            if value != "1" {
+            if name == "shd" {
+                e.set_attr(b"w:val", "clear");
+                e.set_attr(b"w:color", "auto");
+                e.set_attr(b"w:fill", value);
+            } else if value != "1" {
                 e.set_attr(b"w:val", value);
             }
         }
@@ -173,7 +185,7 @@ fn set(rpr: &mut Elem, cx: &Cx, format: &Format) {
             put(complex, value(name));
         }
     }
-    for name in VALUES {
+    for (name, _) in VALUES {
         put(name, value(name));
     }
 }
@@ -326,6 +338,22 @@ mod tests {
             run("<w:i/>", " ")
         );
         assert_eq!(moved(&from, &to), expected);
+    }
+
+    #[test]
+    fn colors() {
+        let red = r#"<w:color w:val="C00000"/>"#;
+        let shaded = r#"<w:shd w:val="clear" w:color="auto" w:fill="FFFF00"/>"#;
+        let from = run(red, "Rot") + &run("", " und ") + &run(shaded, "gelb");
+        let blue = r#"<w:color w:val="0000FF" w:themeColor="accent1"/>"#;
+        assert_eq!(moved(&from, &run("", "Rot und gelb")), from);
+        // The old color goes, also the one of the theme.
+        assert_eq!(moved(&from, &run(blue, "Rot und gelb")), from);
+        // The same colors, and none written out.
+        let none = r#"<w:color w:val="auto"/><w:shd w:val="clear" w:fill="auto"/>"#;
+        assert_eq!(moved(&run(none, "Rot"), &run("", "Rot")), run("", "Rot"));
+        let plain_blue = run(r#"<w:color w:val="0000FF"/>"#, "Rot");
+        assert_eq!(moved(&plain_blue, &run(blue, "Rot")), run(blue, "Rot"));
     }
 
     #[test]

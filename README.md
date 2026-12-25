@@ -291,7 +291,8 @@ one of its own. A warning names paragraphs that have the same translation as bef
 although the source has changed. An offline NMT model does not use the earlier version.
 
 In paragraphs that have not changed, words that someone made bold, italic, underlined,
-struck through or highlighted stay so. Links, colors and all else come from the source.
+struck through, highlighted or colored stay so. Links, fonts and all else come from the
+source.
 If paragraphs were added to the translation or removed from it, the ids that Word gives to paragraphs show which belong
 together, or else numbers, names, length and punctuation. Where that is not clear, a
 warning says for how many paragraphs no translation was found, and these are translated
