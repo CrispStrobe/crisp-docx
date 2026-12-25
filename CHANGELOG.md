@@ -15,6 +15,8 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
 - `crisp-translate --previous` keeps words that someone made bold, italic, underlined,
   struck through, highlighted or colored in the translation, as long as the formatting of the
   source paragraph is the same as before (core `Emphasis`, `Story::set_emphasis`).
+- `crisp-translate --previous` also keeps links that someone added, removed, moved or led to
+  another page (core `Links`, `Story::links`, `Story::set_links`).
 - **`notes-kind --merge`** (core `merge_notes_kind`, also in pipelines and Python):
   converts documents that have footnotes and endnotes. The notes get new ids and keep
   their formatting, links and images.

@@ -15,7 +15,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use crisp_docx_core::{matching_parts, Emphasis, Package, Story};
+use crisp_docx_core::{matching_parts, Emphasis, Links, Package, Story};
 use crisp_docx_llm::is_untranslated;
 
 use crate::gaps::certain_pairs;
@@ -25,13 +25,14 @@ use crate::{labels, numbers, pieces};
 /// Paragraphs of the same places in two lists.
 type Section = (Range<usize>, Range<usize>);
 
-/// Texts of a part with their translations.
-type Texts = Vec<(String, Option<String>)>;
+/// Something of the paragraphs of a part, each with that of its translation.
+type Pairs<T> = Vec<(T, Option<T>)>;
 
 pub struct Previous {
-    parts: HashMap<String, Texts>,
-    /// What is emphasized in the paragraphs of a part and in their translations.
-    emphasis: HashMap<String, Vec<(Emphasis, Option<Emphasis>)>>,
+    /// The texts of each part.
+    parts: HashMap<String, Pairs<String>>,
+    emphasis: HashMap<String, Pairs<Emphasis>>,
+    links: HashMap<String, Pairs<Links>>,
     /// Sorted, so that equal runs give equal results.
     anywhere: BTreeMap<String, String>,
     /// Paragraphs in the source whose translation was not found.
@@ -50,19 +51,24 @@ impl Previous {
     fn read(source: &Package, translation: &Package) -> Result<Self> {
         let mut parts = HashMap::new();
         let mut emphasis = HashMap::new();
+        let mut links = HashMap::new();
         let mut unmatched = 0;
         for (of_source, of_translation) in matching_parts(source, translation)? {
             let from = Story::open(source, &of_source)?;
             let to = Story::open(translation, &of_translation)?;
             let (texts, translated) = (from.texts(), to.texts());
-            let (emphasized, emphasized_to) = (from.emphasis(), to.emphasis());
-            let mut emphasized: Vec<_> = emphasized.into_iter().map(|e| (e, None)).collect();
+            let mut emphasized = without_translation(from.emphasis());
+            let mut linked = without_translation(from.links(source)?);
+            let (emphasized_to, linked_to) = (to.emphasis(), to.links(translation)?);
             let (from, to) = (from.paragraph_ids(), to.paragraph_ids());
             let mut found: Vec<Option<String>> = vec![None; texts.len()];
             for (i, j) in pairs(&texts, &from, &translated, &to) {
                 found[i] = Some(translated[j].clone());
                 if let Some((_, to)) = emphasized.get_mut(i) {
                     *to = emphasized_to.get(j).cloned();
+                }
+                if let Some((_, to)) = linked.get_mut(i) {
+                    *to = linked_to.get(j).cloned();
                 }
             }
             let has_words = |text: &str| !pieces::pieces(text).is_empty();
@@ -84,7 +90,8 @@ impl Previous {
                 (text, to)
             });
             emphasis.insert(of_source.clone(), emphasized);
-            parts.insert(of_source, texts.collect::<Texts>());
+            links.insert(of_source.clone(), linked);
+            parts.insert(of_source, texts.collect::<Pairs<_>>());
         }
 
         let mut counts: HashMap<(&str, &str), usize> = HashMap::new();
@@ -107,6 +114,7 @@ impl Previous {
         Ok(Previous {
             parts,
             emphasis,
+            links,
             anywhere,
             unmatched,
         })
@@ -144,9 +152,23 @@ impl Previous {
     /// What is emphasized in the previous translations of the paragraphs of `story`,
     /// for those where the source has not changed in this respect either.
     pub fn emphasis(&self, story: &Story) -> Vec<Option<Emphasis>> {
-        let now = story.emphasis();
+        self.unchanged(story, &self.emphasis, &story.emphasis())
+    }
+
+    /// The same for their links. `pkg` is the package of `story`.
+    pub fn links(&self, story: &Story, pkg: &Package) -> Result<Vec<Option<Links>>> {
+        Ok(self.unchanged(story, &self.links, &story.links(pkg)?))
+    }
+
+    /// What the previous translations have where the source is as it was.
+    fn unchanged<T: Clone + PartialEq>(
+        &self,
+        story: &Story,
+        old: &HashMap<String, Pairs<T>>,
+        now: &[T],
+    ) -> Vec<Option<T>> {
         let mut out = vec![None; now.len()];
-        let Some(old) = self.emphasis.get(story.part()) else {
+        let Some(old) = old.get(story.part()) else {
             return out;
         };
         for (i, j) in self.places(story.part(), &story.texts()) {
@@ -182,6 +204,10 @@ impl Previous {
         }
         same
     }
+}
+
+fn without_translation<T>(all: Vec<T>) -> Pairs<T> {
+    all.into_iter().map(|one| (one, None)).collect()
 }
 
 /// Which text belongs to which translation. The texts after those with an entry in
@@ -418,6 +444,26 @@ mod tests {
         assert!(found[2].as_ref().unwrap().is_even());
         // The author has emphasized something since then.
         assert!(emphasis(&[&format!("One {}", bold("red house"))])[0].is_none());
+    }
+
+    #[test]
+    fn links_of_the_previous_translation() {
+        let link = |text: &str, to: &str| {
+            format!("</w:t></w:r><w:hyperlink w:anchor=\"{to}\"><w:r><w:t>{text}</w:t></w:r></w:hyperlink><w:r><w:t>")
+        };
+        let source = [&*format!("See {}", link("there", "a")), "Two"];
+        let translation = [&*format!("Siehe {}", link("dort", "b")), "Zwei"];
+        let previous = Previous::read(&package(&source), &package(&translation)).unwrap();
+        let links = |now: &[&str]| {
+            let pkg = package(now);
+            let story = Story::open(&pkg, PART_DOCUMENT).unwrap();
+            previous.links(&story, &pkg).unwrap()
+        };
+        let found = links(&["Zero", source[0], "Two"]);
+        assert!(found[0].is_none() && !found[1].as_ref().unwrap().is_empty());
+        assert!(found[2].as_ref().unwrap().is_empty());
+        // The author has changed the link since then.
+        assert!(links(&[&format!("See {}", link("there", "c"))])[0].is_none());
     }
 
     #[test]

@@ -65,6 +65,7 @@ Sister project to:
 | Sanitize | `sanitize` | Remove comments, accept/reject tracked changes, strip personal metadata and rsids, in all parts of the document. Also goes: the preview picture, the data source of a form letter, authors in headers and building blocks. What fields or reference managers need stays, and a warning names it. |
 | Translate in place | `story`, `chart_data`, `drawing` | Replace the text of the paragraphs in the body, notes, headers, comments, charts and SmartArt, and keep links, images, fields and marks at the matching place. The base of `crisp-translate`. |
 | Emphasis | `emphasis` | Which words of a paragraph are bold, italic, underlined, highlighted or colored, and the same for another paragraph with this text. |
+| Links | `links` | Which words of a paragraph lead where, and the same for another paragraph with this text. |
 | Versions | `versions` | Which parts of two versions of a document belong together. |
 
 ## LLM provider matrix (`crisp-docx-llm`)
@@ -342,7 +343,11 @@ although the source has changed. An offline NMT model does not use the earlier v
 
 In paragraphs that have not changed, words that someone made bold, italic, underlined,
 struck through, highlighted or colored stay so if the source paragraph is formatted as
-before. Links, fonts and all else come from the source.
+before. The same goes for links that someone added, removed, moved to other words or led
+to another page, for example the one in the other language, as long as the links of the
+source paragraph are the same as before. If all links of a paragraph are missing, or one
+leads to a bookmark that the new version does not have, its links come from the source.
+So do links by fields, fonts and all else.
 
 If paragraphs were added to the translation or removed from it, the ids that Word gives to
 paragraphs show which belong together, or else numbers, names, length and punctuation.
@@ -452,7 +457,7 @@ CrispEmbed and CrispASR are sibling-repo path deps; clone them next to this repo
 
 ```bash
 cargo test --workspace --exclude crisp-docx-py
-# 426 tests passing (December 2026)
+# 433 tests passing (December 2026)
 ```
 
 CI runs them on Linux and Windows for every pull request, and on macOS as well after a

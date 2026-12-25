@@ -347,12 +347,9 @@ shipped includes:
 
 Next, in this order:
 
-1. **Links added or changed by hand, with `--previous`,** for example to the page in the
-   other language. Corrections of the text, emphasis and colors are kept; links come from
-   the source.
-2. **Text without `.`, `!` or `?`** (verse, lists in one paragraph): alignment compares
+1. **Text without `.`, `!` or `?`** (verse, lists in one paragraph): alignment compares
    sentences and has nothing to divide there.
-3. **Styles of converted notes.** `notes-kind` keeps the style of the source, so endnotes
+2. **Styles of converted notes.** `notes-kind` keeps the style of the source, so endnotes
    can look like footnotes. Offer to use the styles of the other kind where they exist.
 
 Doable from this repo's working tree, no external systems required:
@@ -370,7 +367,7 @@ Doable from this repo's working tree, no external systems required:
 Doable but needs an external nudge (you, the human, runs a command):
 
 - **Publish `crisp-docx-core` + `crisp-docx-cli` to crates.io.** PUBLISH.md has the two-command recipe; you run `cargo login` then ask me to continue. Same for PyPI — needs a token.
-- **Tag `v0.1.0`.** Triggers the existing release.yml binary builds.
+- **Tag `v0.2.0`.** The binaries and wheels of v0.1.0 are from May 2026 and lack most of what the README describes. The tag starts release.yml.
 
 Out of scope (needs a separate decision):
 

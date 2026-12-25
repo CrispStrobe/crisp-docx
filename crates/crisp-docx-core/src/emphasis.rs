@@ -57,6 +57,27 @@ impl Emphasis {
         let first = formats.next();
         formats.all(|format| Some(format) == first)
     }
+
+    /// The formats for the characters of `text`, or `None` if it is another one.
+    /// How many blanks are between the words does not matter.
+    fn formats_for(&self, text: &str) -> Option<Vec<&Format>> {
+        let mut own = self.text.chars().zip(&self.formats).peekable();
+        let mut out: Vec<&Format> = Vec::new();
+        for c in text.chars() {
+            let format = if c.is_whitespace() {
+                match own.next_if(|(c, _)| c.is_whitespace()) {
+                    Some((_, format)) => format,
+                    None => out.last()?,
+                }
+            } else {
+                while own.next_if(|(c, _)| c.is_whitespace()).is_some() {}
+                let (same, format) = own.next()?;
+                (same == c).then_some(format)?
+            };
+            out.push(format);
+        }
+        own.next().is_none().then_some(out)
+    }
 }
 
 impl Story {
@@ -76,12 +97,14 @@ impl Story {
         each_paragraph_mut(self.root_mut(), &mut |p| {
             if let Some(Some(new)) = emphasis.get(index) {
                 let old = Emphasis::of(p);
-                if old.text == new.text && old.formats != new.formats {
+                let formats = new.formats_for(&old.text);
+                let formats = formats.filter(|new| !new.iter().copied().eq(&old.formats));
+                if let Some(formats) = formats {
                     let mut text = String::new();
                     each_run(p, &mut |run| text += &run_text(run));
                     let lead = text.chars().take_while(|c| c.is_whitespace()).count();
                     let lead = std::iter::repeat_with(|| None).take(lead);
-                    let formats = new.formats.iter().map(Some);
+                    let formats = formats.into_iter().map(Some);
                     write(p, &cx, &mut lead.chain(formats).fuse());
                 }
             }
@@ -93,7 +116,7 @@ impl Story {
 }
 
 /// Elements with runs of the paragraph itself. Text boxes have paragraphs of their own.
-fn is_container(e: &Elem) -> bool {
+pub(crate) fn is_container(e: &Elem) -> bool {
     matches!(
         e.name.as_slice(),
         b"w:sdt"
@@ -109,7 +132,7 @@ fn is_container(e: &Elem) -> bool {
     )
 }
 
-fn each_run(e: &Elem, visit: &mut impl FnMut(&Elem)) {
+pub(crate) fn each_run(e: &Elem, visit: &mut impl FnMut(&Elem)) {
     for child in e.elems() {
         if child.name == b"w:r" {
             visit(child);
@@ -119,12 +142,12 @@ fn each_run(e: &Elem, visit: &mut impl FnMut(&Elem)) {
     }
 }
 
-fn run_text(run: &Elem) -> String {
+pub(crate) fn run_text(run: &Elem) -> String {
     run.elems().map(text_of).collect()
 }
 
 /// The text of an element in a run, one character for a tab or a line break.
-fn text_of(e: &Elem) -> String {
+pub(crate) fn text_of(e: &Elem) -> String {
     match e.name.as_slice() {
         b"w:t" => e.text(),
         b"w:tab" => "\t".into(),
@@ -319,6 +342,10 @@ mod tests {
         assert!(!back.contains("<w:b"), "{back}");
         assert_eq!(moved(&run("", "Etwas anderes"), &from), from);
         assert_eq!(moved(&from, &from), from);
+        // With another number of blanks.
+        let from = run("", "Das  ist") + &run("<w:b/>", "  sehr") + &run("", "\u{a0} gut");
+        let bold_blank = moved(&from, &plain);
+        assert!(bold_blank.contains("> sehr</w:t>"), "{bold_blank}");
     }
 
     #[test]

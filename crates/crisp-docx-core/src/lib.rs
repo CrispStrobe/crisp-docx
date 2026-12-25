@@ -39,6 +39,7 @@ mod footnote_format;
 mod heading_inference;
 mod inline_md;
 mod language;
+mod links;
 mod normalize_tags;
 mod note_injection;
 mod notes_check;
@@ -73,6 +74,7 @@ pub use heading_inference::{
     InPlaceHeadingReport,
 };
 pub use language::set_language;
+pub use links::Links;
 pub use normalize_tags::normalize_tags;
 pub use note_injection::{inject_footnotes, InjectionReport};
 pub use notes_check::{check_notes, InlineMarker, NoteId, NotesCheckReport, MAX_LISTED_MARKERS};

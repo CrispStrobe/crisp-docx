@@ -28,7 +28,7 @@ use clap::{Parser, ValueEnum};
 
 use crisp_docx_align::{estimate_links, word_ranges};
 use crisp_docx_core::ns::PART_DOCUMENT;
-use crisp_docx_core::{is_right_to_left, Emphasis, Story, Translation, WordLinks};
+use crisp_docx_core::{is_right_to_left, Emphasis, Links, Story, Translation, WordLinks};
 use crisp_docx_llm::{
     is_untranslated, Glossary, Language, LlmTranslator, ProviderConfig, ProviderKind,
     TranslateOptions,
@@ -97,9 +97,10 @@ struct Cli {
 
     /// An earlier version of the document and its translation. Paragraphs that have
     /// not changed since then keep that translation, with all corrections made to
-    /// it and words made bold, italic, underlined, highlighted or colored, and are not
-    /// sent to the provider. A paragraph with small changes is sent together with its
-    /// earlier version and translation, so that the model can keep the words.
+    /// it, words made bold, italic, underlined, highlighted or colored, and changed
+    /// links, and are not sent to the provider. A paragraph with small changes is sent
+    /// together with its earlier version and translation, so that the model can keep
+    /// the words.
     #[arg(long, num_args = 2, value_names = ["SOURCE", "TRANSLATION"])]
     previous: Vec<PathBuf>,
 
@@ -244,6 +245,7 @@ async fn main() -> Result<ExitCode> {
     let mut kept: Vec<Option<String>> = Vec::new();
     // And what is emphasized in it, for each part.
     let mut emphasized: Vec<Vec<Option<Emphasis>>> = Vec::new();
+    let mut linked: Vec<Vec<Option<Links>>> = Vec::new();
     let mut parts = Story::parts(&pkg).context("reading the parts of the document")?;
     let mut drawings: Vec<String> = Vec::new();
     for part in &parts {
@@ -273,6 +275,19 @@ async fn main() -> Result<ExitCode> {
         });
         emphasized.push(match &previous {
             Some(previous) => previous.emphasis(&story),
+            None => Vec::new(),
+        });
+        linked.push(match &previous {
+            Some(previous) => {
+                let mut links = previous.links(&story, &pkg)?;
+                // Links that are all gone were rather lost than removed.
+                for (to, source) in links.iter_mut().zip(story.links(&pkg)?) {
+                    if !source.is_empty() && to.as_ref().is_some_and(Links::is_empty) {
+                        *to = None;
+                    }
+                }
+                links
+            }
             None => Vec::new(),
         });
         paragraphs.extend(texts);
@@ -574,7 +589,8 @@ async fn main() -> Result<ExitCode> {
     // ── Step 4: write back ────────────────────────────────────────────
     let before = pkg.clone();
     let mut rest = translations.as_slice();
-    for (story, mut emphasized) in stories.iter_mut().zip(emphasized) {
+    let looks = emphasized.into_iter().zip(linked);
+    for (story, (mut emphasized, linked)) in stories.iter_mut().zip(looks) {
         let (own, others) = rest.split_at(story.texts().len());
         rest = others;
         if own.iter().all(Option::is_none) {
@@ -590,6 +606,7 @@ async fn main() -> Result<ExitCode> {
         story
             .translate(own)
             .and_then(|()| story.set_emphasis(&emphasized))
+            .and_then(|()| story.set_links(&mut pkg, &linked))
             .with_context(|| format!("writing the translation into {}", story.part()))?;
         story.save(&mut pkg);
     }

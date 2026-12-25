@@ -332,6 +332,11 @@ impl Story {
         Cx::new(&self.doc)
     }
 
+    /// The prefix that stands for a namespace in this part.
+    pub(crate) fn prefix_for(&self, namespace: &[u8]) -> Option<Vec<u8>> {
+        self.doc.prefix_for(namespace)
+    }
+
     /// Put the part back into the package.
     pub fn save(&self, pkg: &mut Package) {
         pkg.set_part(&self.part, self.doc.to_bytes());
