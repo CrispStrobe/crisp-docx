@@ -357,6 +357,10 @@ Next, in this order:
 
 Doable from this repo's working tree, no external systems required:
 
+- **Install with one command.** `cargo install --git` fails even for `crisp-docx-cli`, because
+  the workspace has members with path dependencies on CrispEmbed and CrispASR. Give `align`,
+  `llm` and `crisp-translate-cli` a workspace of their own (`package.workspace`), or publish
+  `core` and `cli` (below). The README has the way with three clones.
 - **Open a translated document in Word itself.** `crisp-translate --preserve-formatting` was run on a real report with a local model; so far LibreOffice and the validator of the Open XML SDK have checked the results.
 - **Try SmartArt made in Word.** Only a constructed file was at hand.
 - **Tests for the `secrets` module in CrispSorter** — there's already a `keyring::mock::default_credential_builder` pattern used by `src/images/crisplens/secret.rs`. Mirror that for `src/secrets/mod.rs`.

@@ -31,7 +31,7 @@ use crisp_docx_core::{
     typography_in_package as core_typography, RevisionMode, SanitizeOptions, TypographyOptions,
 };
 
-#[pyclass(eq, eq_int)]
+#[pyclass(name = "NotesKind", eq, eq_int)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PyNotesKind {
     Footnotes,
@@ -446,6 +446,8 @@ fn check_notes(py: Python<'_>, path: PathBuf) -> PyResult<PyObject> {
 #[pymodule]
 fn crisp_docx(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyNotesKind>()?;
+    // The name it had before.
+    m.add("PyNotesKind", m.getattr("NotesKind")?)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_function(wrap_pyfunction!(strip_rsids, m)?)?;
     m.add_function(wrap_pyfunction!(normalize_tags, m)?)?;

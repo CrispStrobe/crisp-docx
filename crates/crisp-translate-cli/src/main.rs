@@ -97,9 +97,9 @@ struct Cli {
 
     /// An earlier version of the document and its translation. Paragraphs that have
     /// not changed since then keep that translation, with all corrections made to
-    /// it and words made bold, italic, underlined or highlighted, and are not sent to the provider. A paragraph with small changes is sent
-    /// together with its earlier version and translation, so that the model can keep
-    /// the words.
+    /// it and words made bold, italic, underlined, highlighted or colored, and are not
+    /// sent to the provider. A paragraph with small changes is sent together with its
+    /// earlier version and translation, so that the model can keep the words.
     #[arg(long, num_args = 2, value_names = ["SOURCE", "TRANSLATION"])]
     previous: Vec<PathBuf>,
 

@@ -187,4 +187,5 @@ jobs:
             "$PY312" -m maturin build --release --out dist --interpreter "$py"
             "$py" -m pip install --no-index --find-links dist crisp_docx
             (cd "$RUNNER_TEMP" && "$py" -c "import sys, crisp_docx; print(sys.version, crisp_docx.__version__)")
+            "$py" tests/readme_example.py
           done

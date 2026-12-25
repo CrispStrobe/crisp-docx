@@ -8,6 +8,9 @@ versioning: [SemVer](https://semver.org/).
 Changes since the v0.1.0 release tag. The machine contract, `pipeline`
 and the new primitives are new features, so the next tag is `v0.2.0`.
 
+### Fixed
+- Python: `NotesKind` has the name that the README always gave it. `PyNotesKind` still works.
+
 ### Added
 - `crisp-translate --previous` keeps words that someone made bold, italic, underlined,
   struck through, highlighted or colored in the translation, as long as the formatting of the
