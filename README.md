@@ -234,6 +234,10 @@ a warning names the paragraph. A failed paragraph
 keeps its source text. After five failures in a row that are not about the text itself,
 the rest is not tried.
 
+A warning also names paragraphs whose numbers of three or more digits differ from the
+source, e.g. "lacks 500". Check these: a converted unit is flagged like a mistake,
+and a wrong number below 100 is not noticed.
+
 Finished translations are saved in `out.docx.progress.jsonl` during the run. If the
 run is interrupted or incomplete, run the same command again, also with another
 provider: only what is missing is translated. The file is deleted when all is done.

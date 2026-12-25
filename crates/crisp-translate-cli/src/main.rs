@@ -300,11 +300,11 @@ async fn main() -> Result<ExitCode> {
         .clone()
         .or_else(|| Language::locale(&cli.target_lang));
     let format = |tag: &Option<String>| tag.as_deref().and_then(NumberFormat::of);
-    let mut numbers: HashMap<&str, String> = HashMap::new();
+    let mut converted: HashMap<&str, String> = HashMap::new();
     if let (Some(from), Some(to)) = (format(&source_locale), format(&target_locale)) {
         texts.retain(|text| match numbers::convert(text, from, to) {
             Some(number) => {
-                numbers.insert(text, number);
+                converted.insert(text, number);
                 false
             }
             None => true,
@@ -354,7 +354,7 @@ async fn main() -> Result<ExitCode> {
     agree_on_labels(&texts, &mut progress)?;
     agree_on_captions(&texts, &mut progress)?;
     restore_references(&texts, &mut progress)?;
-    let known = |piece: &str| match numbers.get(piece) {
+    let known = |piece: &str| match converted.get(piece) {
         Some(number) => Some(number.as_str()),
         None => progress.get(piece),
     };
@@ -363,6 +363,7 @@ async fn main() -> Result<ExitCode> {
     let mut succeeded = 0;
     let mut untranslated = Vec::new();
     let mut without_term: Vec<(&str, Vec<&str>)> = Vec::new();
+    let mut other_numbers: Vec<String> = Vec::new();
     for &i in &with_words {
         let name = &names[i];
         let source = &paragraphs[i];
@@ -380,6 +381,19 @@ async fn main() -> Result<ExitCode> {
         succeeded += 1;
         if is_untranslated(source, &text) {
             untranslated.push(name.as_str());
+        }
+        let (lost, new) = (
+            numbers::missing(source, &text),
+            numbers::missing(&text, source),
+        );
+        if !lost.is_empty() {
+            other_numbers.push(format!("{name} lacks {}", lost.join(" and ")));
+        }
+        if !new.is_empty() {
+            other_numbers.push(format!(
+                "{name} has {}, which the source has not",
+                new.join(" and ")
+            ));
         }
         for term in glossary.unused(source, &text) {
             let term = term.source.as_str();
@@ -421,6 +435,9 @@ async fn main() -> Result<ExitCode> {
             untranslated.len(),
             untranslated.join(", ")
         );
+    }
+    for change in other_numbers {
+        eprintln!("warning: check the numbers: the translation of paragraph {change}");
     }
     for (term, names) in without_term {
         eprintln!(

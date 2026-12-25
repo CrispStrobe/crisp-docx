@@ -141,6 +141,175 @@ fn is_group_start(number: &str, format: NumberFormat) -> bool {
     !number.contains(format.decimal) && last.is_some_and(|l| l.len() <= 3)
 }
 
+/// A number in running text, in any format.
+struct Number<'a> {
+    text: &'a str,
+    /// Its digits from the first that is not 0, whole and between the signs.
+    digits: String,
+    parts: Vec<String>,
+    /// Whether it belongs to a name, as in "E6000".
+    in_name: bool,
+    /// The text behind it.
+    after: &'a str,
+}
+
+/// Words for powers of ten that are no thousands, millions and so on.
+const FACTORS: [&str; 15] = [
+    "百",
+    "千",
+    "万",
+    "萬",
+    "億",
+    "亿",
+    "兆",
+    "천",
+    "만",
+    "억",
+    "조",
+    "लाख",
+    "करोड़",
+    "lakh",
+    "crore",
+];
+
+impl Number<'_> {
+    /// Whether a word for a power of ten follows, as in "100万" or "600 多万".
+    fn has_factor(&self) -> bool {
+        let word = self
+            .after
+            .trim_start()
+            .trim_start_matches(['多', '余', '餘']);
+        FACTORS.iter().any(|factor| word.starts_with(factor))
+    }
+
+    /// Whether this is a year or decade without its century, "87" for `year` 1987.
+    fn is_short_for(&self, year: &str) -> bool {
+        year.len() == 4 && (year.starts_with('1') || year.starts_with("20")) && {
+            let (_, short) = year.split_at(2);
+            self.text.len() == 2 && self.digits == short.trim_start_matches('0')
+        }
+    }
+
+    /// Whether this is `digits` with a word for the zeros, as "25 Tausend" is 25,000
+    /// and "4.5万" is 45,000. "5 Euro" is not 500.
+    fn is_scaled(&self, digits: &str) -> bool {
+        let zeros = |s: &str| s.len() - s.trim_end_matches('0').len();
+        if self.digits.trim_end_matches('0') != digits.trim_end_matches('0') {
+            return false;
+        }
+        if self.has_factor() {
+            return true;
+        }
+        let decimals = match &self.parts[..] {
+            [_, decimals] if decimals.len() != 3 => decimals.len(),
+            _ => 0,
+        };
+        let power = (zeros(digits) + decimals).saturating_sub(zeros(&self.digits));
+        self.after.trim_start().starts_with(char::is_alphabetic) && power >= 3 && power % 3 == 0
+    }
+}
+
+/// The numbers of `text` with three or more digits that `other`, its translation or
+/// source, does not have. Smaller ones often become words, "12" to "zwölf". Other
+/// ways to write a number count as the same: "1,234.5" and "1.234,5", "25,000" and
+/// "25 Tausend", "2024" and "٢٠٢٤".
+pub fn missing<'a>(text: &'a str, other: &str) -> Vec<&'a str> {
+    let others = numbers(other);
+    let has = |digits: &String| {
+        others
+            .iter()
+            .any(|n| n.digits == *digits || n.parts.contains(digits))
+    };
+    let has_scaled = |n: &Number| {
+        // "100万" is "1 million".
+        let word = |o: &Number| o.after.trim_start().starts_with(char::is_alphabetic);
+        let same = |o: &Number| o.digits.trim_end_matches('0') == n.digits.trim_end_matches('0');
+        others
+            .iter()
+            .any(|o| o.is_scaled(&n.digits) || (n.has_factor() && word(o) && same(o)))
+    };
+    // "0500" is "05:00" or "5h00".
+    let has_time = |n: &Number| {
+        n.text.len() == 4
+            && n.parts.len() == 1
+            && n.text.is_ascii()
+            && others.windows(2).any(|pair| {
+                let (hours, minutes) = n.text.split_at(2);
+                pair[1].text == minutes
+                    && pair[0].digits == hours.trim_start_matches('0')
+                    && matches!(pair[0].after.chars().next(), Some(':' | '：' | 'h' | 'H'))
+            })
+    };
+    let mut out: Vec<&str> = Vec::new();
+    for n in numbers(text) {
+        let is_there = has(&n.digits)
+            || n.parts.iter().all(has)
+            || has_scaled(&n)
+            || has_time(&n)
+            || others.iter().any(|o| o.is_short_for(n.text));
+        if n.digits.len() >= 3 && !n.in_name && !is_there && !out.contains(&n.text) {
+            out.push(n.text);
+        }
+    }
+    out
+}
+
+fn numbers(text: &str) -> Vec<Number<'_>> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let digit = |i: usize| chars.get(i).and_then(|&(_, c)| digit(c));
+    let run = |from: usize| (from..).take_while(|&i| digit(i).is_some()).count();
+    let is_letter = |i: usize| chars.get(i).is_some_and(|&(_, c)| c.is_alphabetic());
+    let significant = |s: &str| s.trim_start_matches('0').to_string();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let start = i;
+        let mut parts: Vec<String> = Vec::new();
+        loop {
+            let len = run(i);
+            if len == 0 {
+                break;
+            }
+            parts.push((i..i + len).filter_map(digit).collect());
+            i += len;
+            let next = run(i + 1);
+            let joins = match chars.get(i) {
+                Some((_, '.' | ',' | '٫' | '٬')) => next > 0,
+                Some((_, '\'' | '’' | ' ' | SPACE | '\u{202f}' | '\u{2009}')) => next == 3,
+                _ => false,
+            };
+            if !joins {
+                break;
+            }
+            i += 1;
+        }
+        if parts.is_empty() {
+            i += 1;
+            continue;
+        }
+        let end = chars.get(i).map_or(text.len(), |&(at, _)| at);
+        out.push(Number {
+            text: &text[chars[start].0..end],
+            digits: significant(&parts.concat()),
+            parts: parts.iter().map(|part| significant(part)).collect(),
+            in_name: start > 0 && is_letter(start - 1),
+            after: &text[end..],
+        });
+    }
+    out
+}
+
+/// The digit from 0 to 9 that `c` is in one of the scripts with digits of their own.
+fn digit(c: char) -> Option<char> {
+    // Latin, Arabic, Persian, Devanagari, Bengali, Thai, full width.
+    const ZEROS: [char; 7] = ['0', '٠', '۰', '०', '০', '๐', '０'];
+    let value = |zero: char| (c as u32).checked_sub(zero as u32).filter(|v| *v < 10);
+    ZEROS
+        .into_iter()
+        .find_map(value)
+        .and_then(|v| char::from_digit(v, 10))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,6 +348,50 @@ mod tests {
         check("de-DE", "en-US", "24.12.", "24.12.");
         check("fr-FR", "en-US", "2010 2011 200", "2010 2011 200");
         check("fr-FR", "en-US", "1,234 500", "1.234 500");
+    }
+
+    #[test]
+    fn changed_numbers_are_found() {
+        for (text, other, expected) in [
+            ("“500 actually.”", "„Eigentlich 50.“", vec!["500"]),
+            ("a rise of 17.9 %", "ein Anstieg um 19,7 %", vec!["17.9"]),
+            ("€100m ($110m)", "100 Millionen Euro", vec!["110"]),
+            ("1,500 people", "500 Menschen", vec!["1,500"]),
+            ("500 euros", "5.000 Euro", vec!["500"]),
+            ("5.000 Euro", "500 euros", vec!["5.000"]),
+            ("500 euros", "5 Euro", vec!["500"]),
+            ("in 1998 and 1998", "1989", vec!["1998"]),
+            ("in 1998", "im Jahr", vec!["1998"]),
+            ("in 1998", "im Jahr 1987 mit 89", vec!["1998"]),
+            ("at 0530", "um 5:00 Uhr", vec!["0530"]),
+            ("100 people", "1 Person", vec!["100"]),
+            ("im Jahr ٢٠٢٤", "in 2023", vec!["٢٠٢٤"]),
+        ] {
+            assert_eq!(missing(text, other), expected, "{text}");
+        }
+        for (text, other) in [
+            ("1,234.5 km in 2010.", "2010: 1.234,5 km"),
+            ("6,672,508 euros", "6\u{a0}672\u{a0}508 euros"),
+            ("around $25,000", "rund 25 Tausend Dollar"),
+            ("1,350,000 tonnes", "1,35 Millionen Tonnen"),
+            ("4.500.000 €", "€4.5 million"),
+            ("250,000 people", "2.5 लाख लोग"),
+            ("more than 45,000", "超过4.5万"),
+            ("$16 billion or 160", "160億ドル"),
+            ("超过 100 万吨", "over 1 million tonnes"),
+            ("600 多万英镑", "a £6 million-plus plan"),
+            ("de 1981 à 1987", "from 1981-87"),
+            ("in the 1970s", "in den 70ern"),
+            ("At 0500 sharp", "Um 05:00 Uhr"),
+            ("At 0430", "À 4h30"),
+            ("in 2024", "في عام ٢٠٢٤"),
+            ("on 12.03.2020", "le 12/3/2020"),
+            ("all 12 bills", "alle zwölf Gesetze"),
+            ("with E6000", "mit Klebstoff"),
+            ("pages 007 and 000", "Seiten 7 und 0"),
+        ] {
+            assert_eq!(missing(text, other), Vec::<&str>::new(), "{text}");
+        }
     }
 
     #[test]
