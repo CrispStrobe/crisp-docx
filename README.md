@@ -96,7 +96,7 @@ Live-verified end-to-end translation pairs (May 2026):
 ```bash
 cargo install --git https://github.com/CrispStrobe/crisp-docx crisp-docx-cli
 crisp-docx clean broken.docx
-crisp-docx notes-kind paper.docx --to endnotes
+crisp-docx notes-kind paper.docx --to endnotes          # --merge if it has footnotes and endnotes
 crisp-docx normalize-quotes paper.docx --style german   # english/french/swiss/german-guillemets
 crisp-docx check paper.docx        # 7-axis validity report
 crisp-docx analyze paper.docx      # blueprint metadata

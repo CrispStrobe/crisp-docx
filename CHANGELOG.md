@@ -9,6 +9,9 @@ Changes since the v0.1.0 release tag. The machine contract, `pipeline`
 and the new primitives are new features, so the next tag is `v0.2.0`.
 
 ### Added
+- **`notes-kind --merge`** (core `merge_notes_kind`, also in pipelines and Python):
+  converts documents that have footnotes and endnotes. The notes get new ids and keep
+  their formatting, links and images.
 - **`Story`** (core): replace the text of the paragraphs in a part of the
   package and keep everything else in place, given links between words.
   `estimate_links` and `word_ranges` (align) supply such links without a model.
@@ -121,6 +124,10 @@ and the new primitives are new features, so the next tag is `v0.2.0`.
   for PR wheels.
 
 ### Fixed
+- `notes-kind` said "converted" for a document with footnotes and endnotes, though it
+  left it as it was. It now says so, and `references_converted` counts what was done.
+- After a conversion of notes, `word/settings.xml` no longer lists separators of the
+  part that is gone.
 - `convert_notes_kind` keeps styles, relationships, customized separators and Strict
   OOXML, and converts documents of Word that have an empty part of the other kind.
 - `replace_paragraph_texts` and `replace_paragraph_runs` leave unchanged paragraphs as

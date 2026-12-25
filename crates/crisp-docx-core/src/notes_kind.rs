@@ -9,6 +9,7 @@ use quick_xml::reader::NsReader;
 use quick_xml::Writer;
 
 use crate::error::{Error, Result};
+use crate::notes_merge::settings_for;
 use crate::ns::{
     CONTENT_TYPES_NS, CT_ENDNOTES, CT_FOOTNOTES, PART_CONTENT_TYPES, PART_DOCUMENT,
     PART_DOCUMENT_RELS, PART_ENDNOTES, PART_FOOTNOTES, PKG_RELS, W,
@@ -49,7 +50,7 @@ pub enum NotesKind {
 /// `target`. An opposite-kind part containing only default separator markers
 /// does not block conversion. Customized destination separators are refused
 /// atomically. Packages with normal notes of both kinds are left unchanged;
-/// their independent ID domains are not merged.
+/// [`crate::merge_notes_kind`] converts those too.
 pub fn convert_notes_kind(pkg: &mut Package, target: NotesKind) -> Result<()> {
     let has_footnotes = pkg.get_part(PART_FOOTNOTES).is_some();
     let has_endnotes = pkg.get_part(PART_ENDNOTES).is_some();
@@ -137,8 +138,16 @@ fn convert(pkg: &mut Package, to_endnotes: bool, replace_placeholder: bool) -> R
         Ok((part, rewrite_xml(bytes, part, &c)?))
     })
     .collect::<Result<Vec<_>>>()?;
+    let target = match to_endnotes {
+        true => NotesKind::Endnotes,
+        false => NotesKind::Footnotes,
+    };
+    let settings = settings_for(pkg, target)?;
     for (part, bytes) in updates {
         pkg.set_part(part, bytes);
+    }
+    if let Some(settings) = settings {
+        pkg.set_part("word/settings.xml", settings);
     }
     if replace_placeholder {
         pkg.remove_part(c.target_part);

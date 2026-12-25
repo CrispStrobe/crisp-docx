@@ -72,6 +72,7 @@ pub enum Stage {
     },
     NotesKind {
         to: NotesKind,
+        merge: bool,
     },
     Typography {
         opts: TypographyOptions,
@@ -178,7 +179,7 @@ fn parse_stage(v: &Value) -> Result<Stage, String> {
         "infer-headings" | "strip-paragraph-bold" | "check" => &[],
         "normalize-quotes" => &["style", "skip_singles"],
         "inject-footnotes" => &["notes", "notes_file"],
-        "notes-kind" => &["to"],
+        "notes-kind" => &["to", "merge"],
         "typography" => &["lang", "rules", "abbreviation_space"],
         "sanitize" => &["comments", "revisions", "metadata", "rsids"],
         "transplant" => &["blueprint"],
@@ -242,6 +243,7 @@ fn parse_stage(v: &Value) -> Result<Stage, String> {
                     ))
                 }
             },
+            merge: flag("merge")?.unwrap_or(false),
         },
         "typography" => {
             let lang = string("lang")?.unwrap_or("de");
@@ -358,7 +360,7 @@ fn run_stage(pkg: &mut Package, stage: &Stage, ctx: &mut Ctx) -> Result<Value, C
             skip_singles,
         } => ops::normalize_quotes(pkg, *style, *skip_singles),
         Stage::InjectFootnotes { notes } => ops::inject(pkg, notes, ctx),
-        Stage::NotesKind { to } => ops::notes_kind(pkg, *to),
+        Stage::NotesKind { to, merge } => ops::notes_kind(pkg, *to, *merge),
         Stage::Typography { opts } => ops::typography(pkg, opts),
         Stage::Sanitize { opts } => ops::sanitize(pkg, opts),
         Stage::Transplant { blueprint } => {

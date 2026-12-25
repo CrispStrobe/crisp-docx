@@ -241,7 +241,7 @@ Out of original scope but landed naturally:
 
 ### 🟡 Phase H — Distribution
 
-- [x] CI matrix (fmt / clippy / test / build-wheel) on linux × macos × windows × py 3.10/3.11/3.12.
+- [x] CI matrix (fmt / clippy / test / wheels) on linux × macos × windows × py 3.10/3.11/3.12, in four jobs.
 - [x] PUBLISH.md checklist with the exact two-command crates.io publish flow.
 - [x] Cargo.toml metadata audit — every crate has description / keywords / categories; sibling-dep crates explicitly `publish = false`.
 - [ ] **Actually run `cargo publish -p crisp-docx-core` then `crisp-docx-cli`.** Needs the user's crates.io token (skipped from the agent session).
@@ -249,7 +249,7 @@ Out of original scope but landed naturally:
 - [x] release.yml publishes `SHA256SUMS` for every release asset (binaries, wheels); the checksum job no longer depends on a checkout (`GH_REPO`).
 - [x] CI: concurrency (superseded runs cancelled), docs-only changes skipped, PR wheels on one Python per OS (full 3 × 3 on main).
 - [ ] **Tag `v0.2.0`** after the contract/pipeline PR merges: bump `workspace.package.version` and the `version = "0.1.0"` path-dep pins to `0.2.0`, rename `## [Unreleased]` in CHANGELOG.md to `## [0.2.0] — <date>`, then `git tag v0.2.0 && git push origin v0.2.0` (release.yml extracts the CHANGELOG section as the release notes).
-- [ ] **Upload Python wheel to PyPI** — extend `build-wheel` CI to push to PyPI on tag.
+- [ ] **Upload Python wheel to PyPI** — extend the wheels in CI to push to PyPI on tag.
 
 ### ✅ Phase I — Machine contract and publishing pipeline *(2026-12)*
 
@@ -344,6 +344,18 @@ shipped includes:
 5. ✅ Beyond-v0.1 work — 12 LLM providers + offline NMT + transformer alignment + format-preserving translation pipeline + OS-keychain credential storage.
 
 ## 9. What's pending and doable now
+
+Next, in this order:
+
+1. **Headers, footers and text boxes in `sanitize` and `normalize-quotes`.** Try both on
+   the collection of awkward Word files as was done for `notes-kind`, where up to 8 of
+   the 20 files with notes had been left as they were; compare text and validator.
+2. **Keep hand-made formatting with `--previous`.** Corrections of the text are kept, but
+   bold or a link that someone added to the translation is lost; it comes from the source.
+3. **Text without `.`, `!` or `?`** (verse, lists in one paragraph): alignment compares
+   sentences and has nothing to divide there.
+4. **Styles of converted notes.** `notes-kind` keeps the style of the source, so endnotes
+   can look like footnotes. Offer to use the styles of the other kind where they exist.
 
 Doable from this repo's working tree, no external systems required:
 

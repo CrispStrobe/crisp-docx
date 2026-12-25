@@ -42,6 +42,7 @@ mod normalize_tags;
 mod note_injection;
 mod notes_check;
 mod notes_kind;
+mod notes_merge;
 mod paragraph_runs;
 mod paragraph_text;
 mod quote_style;
@@ -74,6 +75,7 @@ pub use normalize_tags::normalize_tags;
 pub use note_injection::{inject_footnotes, InjectionReport};
 pub use notes_check::{check_notes, InlineMarker, NoteId, NotesCheckReport, MAX_LISTED_MARKERS};
 pub use notes_kind::{convert_notes_kind, NotesKind};
+pub use notes_merge::{has_both_note_kinds, merge_notes_kind};
 pub use package::Package;
 pub use paragraph_runs::{
     extract_paragraphs as extract_paragraph_runs, replace_paragraphs as replace_paragraph_runs,
