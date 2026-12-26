@@ -347,10 +347,12 @@ shipped includes:
 
 Next, in this order:
 
-1. **Text without `.`, `!` or `?`** (verse, lists in one paragraph): alignment compares
-   sentences and has nothing to divide there.
-2. **Styles that a document lacks.** Converted notes keep the footnote styles where the
-   document defines none for endnotes. Word adds its own then.
+1. **Text without `.`, `!` or `?`** (verse, lists in one paragraph): CrispEmbed aligns it by
+   pieces of a few words now. Try it on real documents with `--preserve-formatting`.
+
+Decided against: endnote styles for documents that define only footnote styles. Word adds
+its own, but a conversion must not change `styles.xml`, so that converting back restores
+the document (`tests/independent_review_contracts.rs`).
 
 Doable from this repo's working tree, no external systems required:
 
