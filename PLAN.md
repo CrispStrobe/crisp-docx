@@ -361,6 +361,10 @@ Decided against: endnote styles for documents that define only footnote styles. 
 its own, but a conversion must not change `styles.xml`, so that converting back restores
 the document (`tests/independent_review_contracts.rs`).
 
+Decided against: asking again if a translation has fewer line breaks than the source. A
+local Gemma kept them in five of six texts and dropped only those in the middle of a
+sentence, where they are often better gone. Asking for them in the prompt hardly changed that.
+
 Doable from this repo's working tree, no external systems required:
 
 - **Open a translated document in Word itself.** `crisp-translate --preserve-formatting` was run on a real report with a local model; so far LibreOffice and the validator of the Open XML SDK have checked the results.
