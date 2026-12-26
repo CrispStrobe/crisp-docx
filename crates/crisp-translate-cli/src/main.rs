@@ -462,6 +462,11 @@ async fn main() -> Result<ExitCode> {
         }
         None => HashMap::new(),
     };
+    let had: HashSet<&str> = texts
+        .iter()
+        .copied()
+        .filter(|text| progress.get(text).is_some())
+        .collect();
     let mut kinds = HashSet::new();
     let first: Vec<&str> = texts
         .iter()
@@ -482,6 +487,17 @@ async fn main() -> Result<ExitCode> {
             errors.extend(more);
         }
     }
+    let new: HashSet<&str> = texts.iter().copied().filter(|t| !had.contains(t)).collect();
+    complete(
+        &translator,
+        &texts,
+        &new,
+        &earlier,
+        &mut progress,
+        keep_order,
+        &cli,
+    )
+    .await?;
     for (text, &before) in &earlier {
         let translation = progress.get(text);
         let kept = translation.and_then(|t| similar::keep_sentences(text, before, t));
@@ -865,24 +881,12 @@ async fn translate_all<'a>(
 ) -> Result<(Progress, HashMap<&'a str, crisp_docx_llm::Error>)> {
     use futures::stream::{self, StreamExt};
 
-    let (src, tgt) = (&cli.source_lang, &cli.target_lang);
     let total = texts.len();
     let started = std::time::Instant::now();
     let mut answers = stream::iter(texts)
         .map(|&text| async move {
-            let answer = match earlier.get(text) {
-                Some(&earlier) => {
-                    translator
-                        .translate_changed_text(text, earlier, src, tgt, keep_order)
-                        .await
-                }
-                None => {
-                    translator
-                        .translate_text_with(text, src, tgt, keep_order)
-                        .await
-                }
-            };
-            (text, answer)
+            let earlier = earlier.get(text).copied();
+            (text, ask(translator, text, earlier, keep_order, cli).await)
         })
         .buffer_unordered(cli.concurrency.max(1));
 
@@ -922,6 +926,80 @@ async fn translate_all<'a>(
         return Ok((progress, HashMap::new()));
     }
     Ok((progress, errors))
+}
+
+async fn ask(
+    translator: &LlmTranslator,
+    text: &str,
+    earlier: Option<(&str, &str)>,
+    keep_order: bool,
+    cli: &Cli,
+) -> Result<String, crisp_docx_llm::Error> {
+    let (src, tgt) = (&cli.source_lang, &cli.target_lang);
+    match earlier {
+        Some(earlier) => {
+            translator
+                .translate_changed_text(text, earlier, src, tgt, keep_order)
+                .await
+        }
+        None => {
+            translator
+                .translate_text_with(text, src, tgt, keep_order)
+                .await
+        }
+    }
+}
+
+/// Ask once more for the `new` translations that probably lack a sentence, with the
+/// other prompt, and take the answer if it is complete.
+async fn complete(
+    translator: &LlmTranslator,
+    texts: &[&str],
+    new: &HashSet<&str>,
+    earlier: &HashMap<&str, (&str, &str)>,
+    progress: &mut Progress,
+    keep_order: bool,
+    cli: &Cli,
+) -> Result<()> {
+    // The offline models would give the same answer again.
+    if translator.provider_names() == ["nmt"] {
+        return Ok(());
+    }
+    let known = texts
+        .iter()
+        .filter_map(|&text| Some((text, progress.get(text)?.to_string())));
+    let mut known: Vec<(&str, String)> = known.collect();
+    let find = |known: &[(&str, String)]| {
+        let pairs: Vec<(&str, &str)> = known.iter().map(|(a, b)| (*a, b.as_str())).collect();
+        omissions::omissions(&pairs)
+    };
+    let mut short = find(&known);
+    short.retain(|&i| new.contains(known[i].0));
+    if !short.is_empty() && !cli.quiet {
+        eprintln!(
+            "asking again for {} text(s) whose translation probably lacks a sentence",
+            short.len()
+        );
+    }
+    for i in short {
+        let text = known[i].0;
+        let answer = ask(
+            translator,
+            text,
+            earlier.get(text).copied(),
+            !keep_order,
+            cli,
+        )
+        .await;
+        let Ok(answer) = answer else { continue };
+        let before = std::mem::replace(&mut known[i].1, answer);
+        if find(&known).contains(&i) {
+            known[i].1 = before;
+        } else {
+            progress.add(text, known[i].1.clone())?;
+        }
+    }
+    Ok(())
 }
 
 fn auto_pick_providers() -> Vec<ProviderKindArg> {
