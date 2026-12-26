@@ -1,4 +1,5 @@
 [package]
+workspace   = "../../translate"
 name        = "crisp-translate-cli"
 description = "`crisp-translate` — end-to-end .docx translation CLI. Picks paragraphs, hits an LLM provider (cloud or local), writes back preserving paragraph styles, sections, links, images, fields, and note marks. Optional alignment-driven intra-paragraph format preservation under --features align; optional offline NMT (m2m100 / wmt21) under --features nmt; --features full bundles both."
 version.workspace      = true
@@ -13,7 +14,7 @@ keywords    = ["docx", "translation", "cli", "llm", "ooxml"]
 categories  = ["command-line-utilities", "text-processing"]
 # Not published to crates.io: transitively depends on crisp-docx-llm
 # (sibling CrispASR path dep) and optionally crisp-docx-align (sibling
-# CrispEmbed). Use a git dep / `cargo install --git` until those upstream
+# CrispEmbed). Build from three clones (README, Install) until those upstream
 # crates land on the registry.
 publish     = false
 
@@ -43,8 +44,8 @@ full = ["align", "nmt"]
 crisp-docx-core  = { workspace = true }
 # default-features = false lets `--features nmt` propagate without
 # pulling in any other crisp-docx-llm feature.
-crisp-docx-llm   = { path = "../crisp-docx-llm", version = "0.1.0", default-features = false }
-crisp-docx-align = { path = "../crisp-docx-align", version = "0.1.0" }
+crisp-docx-llm   = { path = "../crisp-docx-llm", version = "0.2.0", default-features = false }
+crisp-docx-align = { path = "../crisp-docx-align", version = "0.2.0" }
 crispembed       = { path = "../../../CrispEmbed/crispembed", optional = true }
 
 anyhow      = { workspace = true }

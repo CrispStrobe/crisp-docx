@@ -30,13 +30,14 @@ use crisp_docx_align::{estimate_links, word_ranges};
 use crisp_docx_core::ns::PART_DOCUMENT;
 use crisp_docx_core::{is_right_to_left, Emphasis, Links, Story, Translation, WordLinks};
 use crisp_docx_llm::{
-    is_untranslated, Glossary, Language, LlmTranslator, ProviderConfig, ProviderKind,
-    TranslateOptions,
+    is_untranslated, untranslated_sentences, Glossary, Language, LlmTranslator, ProviderConfig,
+    ProviderKind, TranslateOptions,
 };
 
 mod gaps;
 mod labels;
 mod numbers;
+mod omissions;
 mod pieces;
 mod previous;
 mod progress;
@@ -116,6 +117,13 @@ struct Cli {
     /// providers fall back to their default models.
     #[arg(long)]
     model: Option<String>,
+
+    /// Address of another server that speaks the protocol of the `--provider`, for
+    /// example Ollama on another machine or, with `--provider openai`, LM Studio,
+    /// llama.cpp or vLLM. Used with the first provider. Its API key is sent to that
+    /// server if the environment has one.
+    #[arg(long, value_name = "URL", requires = "provider")]
+    base_url: Option<String>,
 
     /// Concurrent translation workers. Defaults to 4.
     #[arg(long, default_value_t = 4)]
@@ -351,7 +359,11 @@ async fn main() -> Result<ExitCode> {
         ..Default::default()
     });
     for (i, p) in chosen.iter().enumerate() {
-        let cfg = build_provider_config(*p, if i == 0 { cli.model.clone() } else { None })?;
+        let (model, server) = match i {
+            0 => (cli.model.clone(), cli.base_url.as_deref()),
+            _ => (None, None),
+        };
+        let cfg = build_provider_config(*p, model, server)?;
         translator = translator
             .add_provider(cfg)
             .context("instantiating provider")?;
@@ -450,6 +462,11 @@ async fn main() -> Result<ExitCode> {
         }
         None => HashMap::new(),
     };
+    let had: HashSet<&str> = texts
+        .iter()
+        .copied()
+        .filter(|text| progress.get(text).is_some())
+        .collect();
     let mut kinds = HashSet::new();
     let first: Vec<&str> = texts
         .iter()
@@ -470,6 +487,17 @@ async fn main() -> Result<ExitCode> {
             errors.extend(more);
         }
     }
+    let new: HashSet<&str> = texts.iter().copied().filter(|t| !had.contains(t)).collect();
+    complete(
+        &translator,
+        &texts,
+        &new,
+        &earlier,
+        &mut progress,
+        keep_order,
+        &cli,
+    )
+    .await?;
     for (text, &before) in &earlier {
         let translation = progress.get(text);
         let kept = translation.and_then(|t| similar::keep_sentences(text, before, t));
@@ -488,6 +516,8 @@ async fn main() -> Result<ExitCode> {
     let mut translations: Vec<Option<Translation>> = vec![None; paragraphs.len()];
     let mut succeeded = 0;
     let mut untranslated = Vec::new();
+    let mut partly = Vec::new();
+    let is_other = Language::parse(&cli.source_lang).code != Language::parse(&cli.target_lang).code;
     let mut without_change = Vec::new();
     let mut without_term: Vec<(&str, Vec<&str>)> = Vec::new();
     let mut other_numbers: Vec<String> = Vec::new();
@@ -509,6 +539,8 @@ async fn main() -> Result<ExitCode> {
         succeeded += 1;
         if is_untranslated(source, &text) {
             untranslated.push(name.as_str());
+        } else if kept[i].is_none() && is_other && untranslated_sentences(source, &text) > 0 {
+            partly.push(name.as_str());
         }
         let is_ignored = |piece: &&str| {
             let earlier = earlier.get(piece).map(|(_, to)| *to);
@@ -561,11 +593,41 @@ async fn main() -> Result<ExitCode> {
         with_words.len()
     );
     let failed = with_words.len() - succeeded;
+    let new: Vec<(&str, (&str, &str))> = (0..paragraphs.len())
+        .filter(|&i| kept[i].is_none())
+        .filter_map(|i| Some((i, translations[i].as_ref()?)))
+        .map(|(i, to)| {
+            (
+                names[i].as_str(),
+                (paragraphs[i].as_str(), to.text.as_str()),
+            )
+        })
+        .collect();
+    let pairs: Vec<(&str, &str)> = new.iter().map(|(_, pair)| *pair).collect();
+    let short: Vec<&str> = omissions::omissions(&pairs)
+        .into_iter()
+        .map(|i| new[i].0)
+        .collect();
+    if !short.is_empty() {
+        eprintln!(
+            "warning: check {} paragraph(s) whose translation is short and has fewer sentences \
+             than the source: {}",
+            short.len(),
+            short.join(", ")
+        );
+    }
     if !untranslated.is_empty() {
         eprintln!(
             "warning: the model returned {} paragraph(s) in the source language: {}",
             untranslated.len(),
             untranslated.join(", ")
+        );
+    }
+    if !partly.is_empty() {
+        eprintln!(
+            "warning: {} translation(s) contain a sentence in the source language: {}",
+            partly.len(),
+            partly.join(", ")
         );
     }
     if !without_change.is_empty() {
@@ -830,24 +892,12 @@ async fn translate_all<'a>(
 ) -> Result<(Progress, HashMap<&'a str, crisp_docx_llm::Error>)> {
     use futures::stream::{self, StreamExt};
 
-    let (src, tgt) = (&cli.source_lang, &cli.target_lang);
     let total = texts.len();
     let started = std::time::Instant::now();
     let mut answers = stream::iter(texts)
         .map(|&text| async move {
-            let answer = match earlier.get(text) {
-                Some(&earlier) => {
-                    translator
-                        .translate_changed_text(text, earlier, src, tgt, keep_order)
-                        .await
-                }
-                None => {
-                    translator
-                        .translate_text_with(text, src, tgt, keep_order)
-                        .await
-                }
-            };
-            (text, answer)
+            let earlier = earlier.get(text).copied();
+            (text, ask(translator, text, earlier, keep_order, cli).await)
         })
         .buffer_unordered(cli.concurrency.max(1));
 
@@ -889,6 +939,80 @@ async fn translate_all<'a>(
     Ok((progress, errors))
 }
 
+async fn ask(
+    translator: &LlmTranslator,
+    text: &str,
+    earlier: Option<(&str, &str)>,
+    keep_order: bool,
+    cli: &Cli,
+) -> Result<String, crisp_docx_llm::Error> {
+    let (src, tgt) = (&cli.source_lang, &cli.target_lang);
+    match earlier {
+        Some(earlier) => {
+            translator
+                .translate_changed_text(text, earlier, src, tgt, keep_order)
+                .await
+        }
+        None => {
+            translator
+                .translate_text_with(text, src, tgt, keep_order)
+                .await
+        }
+    }
+}
+
+/// Ask once more for the `new` translations that probably lack a sentence, with the
+/// other prompt, and take the answer if it is complete.
+async fn complete(
+    translator: &LlmTranslator,
+    texts: &[&str],
+    new: &HashSet<&str>,
+    earlier: &HashMap<&str, (&str, &str)>,
+    progress: &mut Progress,
+    keep_order: bool,
+    cli: &Cli,
+) -> Result<()> {
+    // The offline models would give the same answer again.
+    if translator.provider_names() == ["nmt"] {
+        return Ok(());
+    }
+    let known = texts
+        .iter()
+        .filter_map(|&text| Some((text, progress.get(text)?.to_string())));
+    let mut known: Vec<(&str, String)> = known.collect();
+    let find = |known: &[(&str, String)]| {
+        let pairs: Vec<(&str, &str)> = known.iter().map(|(a, b)| (*a, b.as_str())).collect();
+        omissions::omissions(&pairs)
+    };
+    let mut short = find(&known);
+    short.retain(|&i| new.contains(known[i].0));
+    if !short.is_empty() && !cli.quiet {
+        eprintln!(
+            "asking again for {} text(s) whose translation probably lacks a sentence",
+            short.len()
+        );
+    }
+    for i in short {
+        let text = known[i].0;
+        let answer = ask(
+            translator,
+            text,
+            earlier.get(text).copied(),
+            !keep_order,
+            cli,
+        )
+        .await;
+        let Ok(answer) = answer else { continue };
+        let before = std::mem::replace(&mut known[i].1, answer);
+        if find(&known).contains(&i) {
+            known[i].1 = before;
+        } else {
+            progress.add(text, known[i].1.clone())?;
+        }
+    }
+    Ok(())
+}
+
 fn auto_pick_providers() -> Vec<ProviderKindArg> {
     // Preference order: a) cheapest / fastest (Groq, Cerebras) first
     // because they're rate-limited free tiers good for batch work;
@@ -917,7 +1041,12 @@ fn auto_pick_providers() -> Vec<ProviderKindArg> {
     out
 }
 
-fn build_provider_config(kind: ProviderKindArg, model: Option<String>) -> Result<ProviderConfig> {
+fn build_provider_config(
+    kind: ProviderKindArg,
+    model: Option<String>,
+    server: Option<&str>,
+) -> Result<ProviderConfig> {
+    let base_url = server.map(|url| base_url(url, kind)).transpose()?;
     let (api_key_env, default_model): (Option<&str>, &str) = match kind {
         ProviderKindArg::Openai => (Some("OPENAI_API_KEY"), "gpt-4o-mini"),
         ProviderKindArg::Anthropic => (Some("ANTHROPIC_API_KEY"), "claude-sonnet-5-6"),
@@ -943,6 +1072,10 @@ fn build_provider_config(kind: ProviderKindArg, model: Option<String>) -> Result
         ProviderKindArg::Nmt => (None, ""),
     };
     let api_key = match api_key_env {
+        // A server of one's own often asks for none.
+        Some(var) if base_url.is_some() && !matches!(kind, ProviderKindArg::Anthropic) => {
+            std::env::var(var).ok()
+        }
         Some(var) => Some(std::env::var(var).map_err(|_| {
             anyhow::anyhow!(
                 "{} provider: env var {} not set",
@@ -956,8 +1089,27 @@ fn build_provider_config(kind: ProviderKindArg, model: Option<String>) -> Result
         kind: kind.into(),
         api_key,
         model: model.unwrap_or_else(|| default_model.to_string()),
-        base_url: None,
+        base_url,
     })
+}
+
+/// The address of a server as the provider needs it: `http://host:11434` gets the usual
+/// path, one with a path stays.
+fn base_url(url: &str, kind: ProviderKindArg) -> Result<String> {
+    let path = match kind {
+        ProviderKindArg::Nmt => anyhow::bail!("--base-url: nmt runs offline and has no server"),
+        ProviderKindArg::Ollama => "/api",
+        _ => "/v1",
+    };
+    let url = url.trim().trim_end_matches('/');
+    let rest = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"));
+    match rest {
+        Some(rest) if rest.contains('/') => Ok(url.to_string()),
+        Some(rest) if !rest.is_empty() => Ok(format!("{url}{path}")),
+        _ => anyhow::bail!("--base-url: {url:?} does not begin with http:// or https://"),
+    }
 }
 
 // Re-export the provider name helper for error messages.
@@ -990,6 +1142,49 @@ mod tests {
     use super::*;
     use crisp_docx_align::{transfer_format_via_words, SourceRun};
     use crisp_docx_core::Package;
+
+    #[test]
+    fn base_urls() {
+        use ProviderKindArg::{Nmt, Ollama, Openai};
+        for (given, kind, url) in [
+            ("http://10.0.0.5:11434", Ollama, "http://10.0.0.5:11434/api"),
+            (
+                "http://10.0.0.5:11434/api/",
+                Ollama,
+                "http://10.0.0.5:11434/api",
+            ),
+            ("http://localhost:1234/", Openai, "http://localhost:1234/v1"),
+            (
+                "https://llm.example/a/v2",
+                Openai,
+                "https://llm.example/a/v2",
+            ),
+        ] {
+            assert_eq!(base_url(given, kind).unwrap(), url);
+        }
+        for (given, kind) in [
+            ("localhost:1234", Openai),
+            ("http://", Openai),
+            ("http://a", Nmt),
+        ] {
+            assert!(base_url(given, kind).is_err(), "{given}");
+        }
+        // The key of the environment, if any, is not required for another server.
+        let config = build_provider_config(Openai, None, Some("http://localhost:1234")).unwrap();
+        assert_eq!(config.base_url.as_deref(), Some("http://localhost:1234/v1"));
+        // Without --provider, the key of whichever service is set would go there.
+        let args = [
+            "crisp-translate",
+            "a.docx",
+            "-o",
+            "b.docx",
+            "--target-lang",
+            "de",
+        ];
+        let args = args.into_iter().chain(["--base-url", "http://localhost"]);
+        assert!(Cli::try_parse_from(args.clone()).is_err());
+        assert!(Cli::try_parse_from(args.chain(["--provider", "ollama"])).is_ok());
+    }
 
     fn package(body: &str) -> Package {
         let mut zip = Package::new();

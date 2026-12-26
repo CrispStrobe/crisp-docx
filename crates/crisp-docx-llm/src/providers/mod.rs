@@ -67,7 +67,8 @@ pub enum ProviderKind {
 pub struct ProviderConfig {
     /// Which provider this is.
     pub kind: ProviderKind,
-    /// API key. Required for OpenAI, Anthropic, Groq; ignored for Ollama.
+    /// API key. Ignored for Ollama. Those that speak the protocol of OpenAI need none
+    /// with a `base_url`, since a server of one's own often asks for none.
     pub api_key: Option<String>,
     /// Model name (e.g. `gpt-4o-mini`, `claude-sonnet-5-6`,
     /// `llama3.2`).

@@ -64,6 +64,26 @@ async fn openai_request_shape_and_response_parsing() {
 }
 
 #[tokio::test]
+async fn a_server_of_ones_own_needs_no_key() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(openai_answer("Hallo.", "stop"))
+        .mount(&server)
+        .await;
+    let mut config = provider(ProviderKind::OpenAi, &server);
+    config.api_key = None;
+    let translator = LlmTranslator::new().add_provider(config.clone()).unwrap();
+    let answer = translator.translate_text("Hello.", "English", "German");
+    assert_eq!(answer.await.unwrap(), "Hallo.");
+    let requests = server.received_requests().await.unwrap();
+    assert!(!requests[0].headers.contains_key("authorization"));
+
+    config.base_url = None;
+    assert!(LlmTranslator::new().add_provider(config).is_err());
+}
+
+#[tokio::test]
 async fn anthropic_request_shape_and_response_parsing() {
     let server = MockServer::start().await;
 

@@ -1,20 +1,17 @@
 name: ci
 
-# crisp-docx workspace members `crisp-docx-align`, `crisp-docx-llm`,
-# and `crisp-translate-cli` carry path deps on:
+# `crisp-docx-align`, `crisp-docx-llm` and `crisp-translate-cli` are in a workspace of
+# their own, translate/, because of their path dependencies:
 #
-#   crisp-docx-align     → ../../CrispEmbed/crispembed   (optional + dev-deps)
-#   crisp-docx-llm       → ../../../CrispASR/crispasr     (optional, behind `nmt`)
-#   crisp-translate-cli  → both of the above              (optional, behind `align`)
+#   crisp-docx-align     → ../../../CrispEmbed/crispembed   (optional, `crispembed`)
+#   crisp-docx-llm       → ../../../CrispASR/crispasr       (optional, `nmt`)
+#   crisp-translate-cli  → both of the above                (optional, `full`)
 #
-# Cargo metadata resolves manifests even when the optional features
-# are OFF, so CI must have both sibling repos present or every cargo
-# command fails before it starts.
+# Cargo reads these manifests even when the features are off, so every cargo command in
+# translate/ needs both sibling repositories. All others must work without them.
 #
-# What actually compiles: only crisp-docx-* crates. CrispEmbed's and
-# CrispASR's C++ (ggml) runtimes are NOT built unless a `--features
-# crispembed`, `--features align`, or `--features nmt` is passed,
-# which only the feature steps of the `checks` job do.
+# The C++ (ggml) runtimes of the siblings are only configured for a feature, which only
+# the feature steps of the `checks` job turn on.
 
 on:
   push:
@@ -40,6 +37,10 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # The commits of the sibling repositories to build with. Their main branches change
+  # often and do not always fit together. release.yml has the same ones and checks it.
+  CRISPEMBED_REF: d084fb5b73123c305a446e5a16e17582a74e535b
+  CRISPASR_REF: d97475a0b3e48d42b742f843d1abc47c22421cc2
   RUSTFLAGS: "-Dwarnings"
 
 # Few jobs on purpose: a job runs for minutes but can wait an hour for a machine,
@@ -59,16 +60,21 @@ jobs:
       - uses: actions/checkout@v5
         with:
           path: crisp-docx
+      - name: the main workspace needs no sibling repository
+        working-directory: crisp-docx
+        run: cargo fetch --locked
       # The feature checks at the end configure the C++ of both siblings, which
       # needs the ggml submodule.
       - uses: actions/checkout@v5
         with:
           repository: CrispStrobe/CrispEmbed
+          ref: ${{ env.CRISPEMBED_REF }}
           path: CrispEmbed
           submodules: recursive
       - uses: actions/checkout@v5
         with:
           repository: CrispStrobe/CrispASR
+          ref: ${{ env.CRISPASR_REF }}
           path: CrispASR
           submodules: recursive
       - uses: dtolnay/rust-toolchain@stable
@@ -87,13 +93,22 @@ jobs:
           -p crisp-docx-core
           -p crisp-docx-cli
           -p crisp-docx-py
+      - name: fmt translate
+        if: ${{ !cancelled() }}
+        working-directory: crisp-docx/translate
+        run: >
+          cargo fmt --check
           -p crisp-docx-align
           -p crisp-docx-llm
           -p crisp-translate-cli
-      - name: clippy core + cli (no align feature — CrispEmbed C++ runtime not compiled)
+      - name: clippy core + cli
         if: ${{ !cancelled() }}
         working-directory: crisp-docx
         run: cargo clippy --workspace --exclude crisp-docx-py --all-targets -- -D warnings
+      - name: clippy translate (no features, so no C++)
+        if: ${{ !cancelled() }}
+        working-directory: crisp-docx/translate
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: clippy py bindings
         if: ${{ !cancelled() }}
         working-directory: crisp-docx
@@ -111,19 +126,19 @@ jobs:
       # this repo cannot fix. Our code is linted by the clippy steps.
       - name: feature nmt
         if: ${{ !cancelled() }}
-        working-directory: crisp-docx
+        working-directory: crisp-docx/translate
         env:
           RUSTFLAGS: ""
         run: cargo check -p crisp-translate-cli --features nmt
       - name: feature align
         if: ${{ !cancelled() }}
-        working-directory: crisp-docx
+        working-directory: crisp-docx/translate
         env:
           RUSTFLAGS: ""
         run: cargo check -p crisp-translate-cli --features align
       - name: feature full
         if: ${{ !cancelled() }}
-        working-directory: crisp-docx
+        working-directory: crisp-docx/translate
         env:
           RUSTFLAGS: ""
         run: cargo check -p crisp-translate-cli --features full
@@ -142,17 +157,23 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: CrispStrobe/CrispEmbed
+          ref: ${{ env.CRISPEMBED_REF }}
           path: CrispEmbed
           submodules: false
       - uses: actions/checkout@v5
         with:
           repository: CrispStrobe/CrispASR
+          ref: ${{ env.CRISPASR_REF }}
           path: CrispASR
           submodules: false
       - uses: dtolnay/rust-toolchain@stable
       - name: Rust core + CLI tests
         working-directory: crisp-docx
         run: cargo test --workspace --exclude crisp-docx-py
+      - name: Translation tests
+        if: ${{ !cancelled() }}
+        working-directory: crisp-docx/translate
+        run: cargo test --workspace
       # The binding is not abi3, so each Python version is a separate wheel, but the
       # Rust code is the same: on pull requests one Python per system is enough to
       # find build breaks, everything else builds all three.

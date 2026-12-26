@@ -30,9 +30,12 @@ their upstream deps are public, and two of which are explicitly
                                             transitive on both)
 ```
 
-The arrows are workspace deps (`path = "../crisp-docx-core"`). External
-optional deps (CrispEmbed for `crisp-docx-align`, CrispASR for
-`crisp-docx-llm`) live in **sibling repositories**, not in the workspace.
+There are two workspaces. The root has `core`, `cli` and `py` and needs nothing else.
+`translate/` has `llm`, `align` and `crisp-translate-cli`, whose optional deps (CrispEmbed
+for `crisp-docx-align`, CrispASR for `crisp-docx-llm`) live in **sibling repositories**.
+Cargo reads the manifests of path deps even when their feature is off, so with a single
+workspace nobody could build anything without the siblings. Run cargo in `translate/` for
+these three crates. A new version goes into both `Cargo.toml` files.
 
 ---
 
@@ -41,7 +44,7 @@ optional deps (CrispEmbed for `crisp-docx-align`, CrispASR for
 Every workspace dep declaration looks like this:
 
 ```toml
-crisp-docx-core = { path = "crates/crisp-docx-core", version = "0.1.0" }
+crisp-docx-core = { path = "crates/crisp-docx-core", version = "0.2.0" }
 ```
 
 Both `path` and `version` are required:
@@ -64,7 +67,8 @@ When adding a new dependency, decide the publish posture up front:
 
 ## 3. Sibling repos referenced by path
 
-Two external repos are pulled in by relative `../../` path:
+Two external repos are pulled in by relative path. Every cargo command in `translate/`
+needs both; what they compile depends on the features:
 
 - `../CrispEmbed/` — ggml-based multilingual encoder. Required if you build with `--features crispembed` (in `crisp-docx-align`) or `--features align` (in `crisp-translate-cli`).
 - `../CrispASR/` — ggml-based ASR + NMT engine. Required if you build with `--features nmt` (in `crisp-docx-llm`).
@@ -94,7 +98,7 @@ CI does the same thing in `.github/workflows/ci.yml` via parallel
 | `crisp-translate-cli` | `nmt`   | crisp-docx-llm with `nmt` | Use `--provider nmt --model …gguf` for offline translation |
 | `crisp-translate-cli` | `full`  | both `align` + `nmt`     | Format-preserving offline translation |
 
-`cargo build --workspace` (default features) skips all C++ compilation
+`cargo build --workspace` (default features, in either workspace) skips all C++ compilation
 and finishes in seconds. The feature flags above add minutes to the
 first build because the ggml runtime is compiled in.
 
@@ -120,18 +124,20 @@ For a non-LLM backend (e.g. another offline NMT engine), see how `nmt.rs` does i
 ## 6. Running tests
 
 ```bash
-# Default — no C++, ~260 tests
+# Default — no C++
 cargo test --workspace --exclude crisp-docx-py
+cd translate
+cargo test --workspace
 
 # With NMT (compiles CrispASR's C++)
-DYLD_LIBRARY_PATH=$(pwd)/../CrispASR/build/src \
+DYLD_LIBRARY_PATH=$(pwd)/../../CrispASR/build/src \
     cargo test -p crisp-docx-llm --features nmt
 
 # Live LLM tests (provider-specific; gated on env flags)
 GROQ_API_KEY=… CRISP_DOCX_LLM_LIVE_GROQ=1 \
     cargo test -p crisp-docx-llm --test live live_groq
 
-# Python wheel
+# Python wheel, in the root folder
 PYO3_PYTHON=$(which python) cargo test -p crisp-docx-py
 ```
 
@@ -143,7 +149,7 @@ CI runs the default config plus a feature matrix; see `.github/workflows/ci.yml`
 
 - `#![deny(unsafe_code)]` on every library crate. No exceptions.
 - `#[warn(missing_docs)]` on `crisp-docx-core`'s lib.
-- `cargo fmt --all` and `cargo clippy --workspace --exclude crisp-docx-py --all-targets -- -D warnings` must pass.
+- `cargo fmt` and `cargo clippy --workspace --exclude crisp-docx-py --all-targets -- -D warnings` must pass, in `translate/` as well. (`cargo fmt --all` there would also format the sibling repositories.)
 - Error types: each crate has a `thiserror` enum in `error.rs` or `errors.rs`. CLI/Tauri boundaries convert to `anyhow::Result<()>` or `Result<_, String>` respectively.
 - No `unwrap()` outside tests.
 

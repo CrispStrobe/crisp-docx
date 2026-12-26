@@ -1,4 +1,5 @@
 [package]
+workspace   = "../../translate"
 name        = "crisp-docx-llm"
 description = "Async LLM HTTP clients (OpenAI / Anthropic / Ollama / Groq + 8 OpenAI-compat hosts) plus optional offline NMT via CrispASR — the translation backend for the crisp-docx pipeline."
 version.workspace      = true

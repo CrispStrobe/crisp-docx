@@ -1,7 +1,7 @@
 //! The most similar text of the previous version, for a paragraph that has changed.
 
+use crisp_docx_llm::sentences;
 use std::collections::HashMap;
-use std::ops::Range;
 
 use crate::numbers;
 
@@ -100,47 +100,6 @@ pub fn keep_sentences(text: &str, earlier: (&str, &str), translation: &str) -> O
     (out != translation).then_some(out)
 }
 
-/// The sentences of a text, without the space around them. A full stop after a short
-/// word or number is taken for a part of it, as in "No. 2", "I.P." or "12. Mai".
-fn sentences(text: &str) -> Vec<Range<usize>> {
-    let mut out = Vec::new();
-    let mut start = 0;
-    let mut add = |start: usize, end: usize| {
-        let part = &text[start..end];
-        let from = start + part.len() - part.trim_start().len();
-        let to = from + part.trim().len();
-        if from < to {
-            out.push(from..to);
-        }
-    };
-    for (at, mark) in text.char_indices() {
-        let after = &text[at + mark.len_utf8()..];
-        let rest = after.trim_start_matches(['"', '\'', '”', '“', '’', '»', '«', ')', ']']);
-        let begins = |c: char| !c.is_lowercase() && c != '–' && c != '-';
-        let is_end = match mark {
-            '。' | '！' | '？' => true,
-            '.' | '!' | '?' | '؟' | '…' => {
-                let word = text[start..at]
-                    .rsplit(|c: char| !c.is_alphanumeric())
-                    .next();
-                let letters = word.unwrap_or_default().chars().count();
-                let is_short = mark == '.' && (1..3).contains(&letters);
-                !is_short
-                    && rest.starts_with(char::is_whitespace)
-                    && rest.trim_start().starts_with(begins)
-            }
-            _ => false,
-        };
-        if is_end {
-            let end = text.len() - rest.len();
-            add(start, end);
-            start = end;
-        }
-    }
-    add(start, text.len());
-    out
-}
-
 fn counts<'a>(words: &[&'a str]) -> HashMap<&'a str, usize> {
     let mut out = HashMap::new();
     for word in words {
@@ -187,25 +146,6 @@ mod tests {
         assert_eq!(find("Rents rose in most large cities."), Some("1"));
         assert_eq!(find("Rents fell"), None);
         assert_eq!(find("Water is a human right in all countries."), None);
-    }
-
-    #[test]
-    fn sentences_of_a_text() {
-        let of = |text: &str| -> Vec<String> {
-            let ranges = sentences(text).into_iter();
-            ranges.map(|r| text[r].to_string()).collect()
-        };
-        assert_eq!(
-            of(" See No. 2 of I.P. (IHRU). “Really?” Yes, on the 12. May 2012. End"),
-            [
-                "See No. 2 of I.P. (IHRU).",
-                "“Really?”",
-                "Yes, on the 12. May 2012.",
-                "End"
-            ]
-        );
-        assert_eq!(of("水是人权。住房也是。"), ["水是人权。", "住房也是。"]);
-        assert_eq!(of("  "), Vec::<String>::new());
     }
 
     #[test]

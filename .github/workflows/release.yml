@@ -1,25 +1,27 @@
 name: release
 
-# Tag-triggered (`v*`) OR manually dispatchable with an existing tag.
-# Restructured 2026-05-21 so artifacts appear on the GitHub Release
-# as each build finishes, instead of all-or-nothing at the end:
+# Runs for a tag (`v*`), or by hand for a tag that exists:
 #
-#   1. `init-release` creates the (empty) release once. Idempotent —
-#      a re-run on an existing release leaves it alone.
-#   2. Three parallel matrix jobs build artifacts and each call
-#      `gh release upload --clobber` on completion. As soon as a job
-#      finishes its asset shows up in the release.
-#   3. `finalize-release` (if: always()) recomputes SHA256SUMS from
-#      whatever assets actually landed and uploads it (verify with
+#   1. `init-release` compares the tag with the version in Cargo.toml and creates the
+#      release, with the section of CHANGELOG.md as its text. A release that exists stays
+#      as it is.
+#   2. One job per system builds everything for it and uploads each file as soon as it is ready.
+#   3. `finalize-release` writes SHA256SUMS for all files that arrived (verify with
 #      `sha256sum -c SHA256SUMS --ignore-missing`).
 #
-# The `macos-13` (x86_64-apple-darwin) runner has been intermittently
-# unavailable; that one job is `continue-on-error: true` with a
-# timeout so it can't block the release.
+# A pull request that changes the way releases are built runs the same jobs, but creates
+# and uploads nothing.
+#
+# Linux files are built on the oldest Ubuntu that GitHub has, since programs do not start
+# with a C library older than the one they were built with.
 
 on:
   push:
     tags: ['v*']
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - 'scripts/package-translate.sh'
   workflow_dispatch:
     inputs:
       tag:
@@ -29,9 +31,17 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
+  # The same commits as in ci.yml, so that a release is built from what was tested.
+  CRISPEMBED_REF: d084fb5b73123c305a446e5a16e17582a74e535b
+  CRISPASR_REF: d97475a0b3e48d42b742f843d1abc47c22421cc2
   # NOT -Dwarnings — see the feature steps in ci.yml.
+  PUBLISH: ${{ github.event_name != 'pull_request' }}
 
 jobs:
   init-release:
@@ -41,12 +51,32 @@ jobs:
       tag: ${{ steps.resolve.outputs.tag }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag }}
       - id: resolve
-        name: Resolve tag name
+        name: Resolve the tag and compare it with the version
         env:
           INPUT_TAG: ${{ inputs.tag }}
         run: |
-          TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)"
+          TAG="v$VERSION"
+          if [ "$PUBLISH" = true ]; then TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"; fi
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "::error::The tag is $TAG, but Cargo.toml has version $VERSION"
+            exit 1
+          fi
+          for file in translate/Cargo.toml crates/crisp-docx-py/pyproject.toml; do
+            grep -q "^version *= *\"$VERSION\"" "$file" || {
+              echo "::error::$file has another version than $VERSION"
+              exit 1
+            }
+          done
+          for ref in "CRISPEMBED_REF: $CRISPEMBED_REF" "CRISPASR_REF: $CRISPASR_REF"; do
+            grep -qxF "  $ref" .github/workflows/ci.yml || {
+              echo "::error::ci.yml has another ${ref%%:*} than release.yml"
+              exit 1
+            }
+          done
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "Resolved tag: $TAG"
       - name: Extract changelog section
@@ -64,6 +94,7 @@ jobs:
           fi
           cat release_notes.md
       - name: Create release if missing
+        if: env.PUBLISH == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.resolve.outputs.tag }}
@@ -74,168 +105,127 @@ jobs:
             gh release create "$TAG" --title "$TAG" --notes-file release_notes.md
           fi
 
-  build-docx-cli:
-    name: crisp-docx (${{ matrix.target }})
+  # One job per system, since machines are what a release waits for, above all those with
+  # macOS. A step that fails does not keep the files of the others from being uploaded.
+  build:
+    name: build (${{ matrix.os }})
     needs: init-release
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    continue-on-error: ${{ matrix.optional }}
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest,  target: x86_64-unknown-linux-gnu, ext: '',     archive: tar.gz, optional: false }
-          - { os: macos-latest,   target: aarch64-apple-darwin,     ext: '',     archive: tar.gz, optional: false }
-          # macOS x86_64 runners are scarce; let the release ship without it.
-          - { os: macos-13,       target: x86_64-apple-darwin,      ext: '',     archive: tar.gz, optional: true  }
-          - { os: windows-latest, target: x86_64-pc-windows-msvc,   ext: '.exe', archive: zip,    optional: false }
+          - { os: ubuntu-22.04, targets: 'x86_64-unknown-linux-gnu', full: 'x86_64-unknown-linux-gnu' }
+          - { os: macos-latest, targets: 'aarch64-apple-darwin,x86_64-apple-darwin', full: 'aarch64-apple-darwin' }
+          - { os: windows-latest, targets: 'x86_64-pc-windows-msvc' }
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.init-release.outputs.tag }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: crisp-docx
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: ${{ inputs.tag }}
           path: crisp-docx
-      # Sibling-repo checkouts: needed for workspace path-dep metadata.
-      # `-p crisp-docx-cli` doesn't actually link CrispEmbed/CrispASR.
-      - uses: actions/checkout@v5
-        with:
-          repository: CrispStrobe/CrispEmbed
-          path: CrispEmbed
-          submodules: false
-      - uses: actions/checkout@v5
-        with:
-          repository: CrispStrobe/CrispASR
-          path: CrispASR
-          submodules: false
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
-      - name: cargo build --release -p crisp-docx-cli
-        working-directory: crisp-docx
-        run: cargo build --release --target ${{ matrix.target }} -p crisp-docx-cli
-      - name: Stage + archive
-        shell: bash
-        working-directory: crisp-docx
-        run: |
-          STEM="crisp-docx-${{ needs.init-release.outputs.tag }}-${{ matrix.target }}"
-          mkdir -p staging
-          cp "target/${{ matrix.target }}/release/crisp-docx${{ matrix.ext }}" staging/
-          cp README.md LICENSE staging/
-          if [ "${{ matrix.archive }}" = "zip" ]; then
-            (cd staging && 7z a "../${STEM}.zip" .)
-          else
-            tar -czf "${STEM}.tar.gz" -C staging .
-          fi
-          ls -la "${STEM}".*
-      - name: Upload to GitHub Release
-        shell: bash
-        working-directory: crisp-docx
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.init-release.outputs.tag }}
-        run: |
-          # Glob may match a tar.gz or zip depending on matrix.archive;
-          # either way exactly one file matches per job.
-          for f in crisp-docx-*."${{ matrix.archive }}"; do
-            gh release upload "$TAG" "$f" --clobber
-          done
+          targets: ${{ matrix.targets }}
 
-  build-translate-full:
-    name: crisp-translate --features full (${{ matrix.target }})
-    needs: init-release
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    continue-on-error: ${{ matrix.optional }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, optional: false }
-          - { os: macos-latest,  target: aarch64-apple-darwin,    optional: false }
-    steps:
-      - uses: actions/checkout@v5
+      - name: crisp-docx, build, pack and start
+        id: cli
+        env:
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          set -euo pipefail
+          mkdir packages
+          for target in ${TARGETS//,/ }; do
+            cargo build --release --target "$target" -p crisp-docx-cli
+            stage="staging/$target"
+            mkdir -p "$stage"
+            cp README.md LICENSE "$stage/"
+            if [ "$RUNNER_OS" = Windows ]; then
+              cp "target/$target/release/crisp-docx.exe" "$stage/"
+              (cd "$stage" && 7z a "../../packages/crisp-docx-$TAG-$target.zip" .)
+            else
+              cp "target/$target/release/crisp-docx" "$stage/"
+              tar -czf "packages/crisp-docx-$TAG-$target.tar.gz" -C "$stage" .
+            fi
+          done
+          ls -l packages
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          "staging/$host/crisp-docx" --version
+      - name: crisp-docx, upload
+        if: ${{ !cancelled() && env.PUBLISH == 'true' && steps.cli.outcome == 'success' }}
+        run: gh release upload "$TAG" packages/* --clobber
+
+      - id: py310
+        if: ${{ !cancelled() }}
+        uses: actions/setup-python@v6
         with:
-          path: crisp-docx
+          python-version: '3.10'
+      - id: py311
+        if: ${{ !cancelled() }}
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - id: py312
+        if: ${{ !cancelled() }}
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Wheels, build, install and try
+        id: wheels
+        if: ${{ !cancelled() }}
+        working-directory: crisp-docx/crates/crisp-docx-py
+        env:
+          PY310: ${{ steps.py310.outputs.python-path }}
+          PY311: ${{ steps.py311.outputs.python-path }}
+          PY312: ${{ steps.py312.outputs.python-path }}
+        run: |
+          set -euo pipefail
+          "$PY312" -m pip install maturin
+          for py in "$PY310" "$PY311" "$PY312"; do
+            "$PY312" -m maturin build --release --out dist --interpreter "$py"
+            "$py" -m pip install --no-index --find-links dist crisp_docx
+            "$py" tests/readme_example.py
+          done
+          ls -l dist
+      - name: Wheels, upload
+        if: ${{ !cancelled() && env.PUBLISH == 'true' && steps.wheels.outcome == 'success' }}
+        run: gh release upload "$TAG" crates/crisp-docx-py/dist/*.whl --clobber
+
       - uses: actions/checkout@v5
+        if: ${{ !cancelled() && matrix.full }}
         with:
           repository: CrispStrobe/CrispEmbed
+          ref: ${{ env.CRISPEMBED_REF }}
           path: CrispEmbed
           submodules: recursive
       - uses: actions/checkout@v5
+        if: ${{ !cancelled() && matrix.full }}
         with:
           repository: CrispStrobe/CrispASR
+          ref: ${{ env.CRISPASR_REF }}
           path: CrispASR
           submodules: recursive
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-      - name: cargo build --release --features full
-        working-directory: crisp-docx
-        run: cargo build --release --target ${{ matrix.target }} -p crisp-translate-cli --features full
-      - name: Stage + archive
-        shell: bash
-        working-directory: crisp-docx
-        run: |
-          STEM="crisp-translate-full-${{ needs.init-release.outputs.tag }}-${{ matrix.target }}"
-          mkdir -p staging
-          cp "target/${{ matrix.target }}/release/crisp-translate" staging/
-          cp README.md LICENSE staging/
-          tar -czf "${STEM}.tar.gz" -C staging .
-          ls -la "${STEM}".*
-      - name: Upload to GitHub Release
-        shell: bash
-        working-directory: crisp-docx
+      - name: crisp-translate-full, build, pack and start the packed program
+        id: full
+        if: ${{ !cancelled() && matrix.full }}
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.init-release.outputs.tag }}
+          TARGET: ${{ matrix.full }}
+        run: scripts/package-translate.sh "crisp-translate-full-$TAG-$TARGET.tar.gz" "$TARGET"
+      - name: crisp-translate-full, upload
+        if: ${{ !cancelled() && env.PUBLISH == 'true' && steps.full.outcome == 'success' }}
         run: gh release upload "$TAG" crisp-translate-full-*.tar.gz --clobber
-
-  build-wheels:
-    name: wheel (${{ matrix.os }}, py${{ matrix.python-version }})
-    needs: init-release
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-        python-version: ['3.10', '3.11', '3.12']
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          path: crisp-docx
-      - uses: actions/checkout@v5
-        with:
-          repository: CrispStrobe/CrispEmbed
-          path: CrispEmbed
-          submodules: false
-      - uses: actions/checkout@v5
-        with:
-          repository: CrispStrobe/CrispASR
-          path: CrispASR
-          submodules: false
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-python@v6
-        with:
-          python-version: ${{ matrix.python-version }}
-      - name: Install maturin
-        run: pip install maturin
-      - name: Build wheel
-        working-directory: crisp-docx/crates/crisp-docx-py
-        run: maturin build --release --out dist
-      - name: Upload to GitHub Release
-        shell: bash
-        working-directory: crisp-docx/crates/crisp-docx-py
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.init-release.outputs.tag }}
-        run: |
-          for w in dist/*.whl; do
-            gh release upload "$TAG" "$w" --clobber
-          done
 
   finalize-release:
     name: Refresh SHA256SUMS
-    needs: [init-release, build-docx-cli, build-translate-full, build-wheels]
-    if: always() && needs.init-release.result == 'success'
+    needs: [init-release, build]
+    if: github.event_name != 'pull_request' && always() && needs.init-release.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Download release assets + sha256sum

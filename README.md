@@ -95,26 +95,36 @@ Live-verified end-to-end translation pairs (May 2026):
 
 ## Install
 
-Cargo reads the manifests of two sister projects, also for a build that does not use them.
-So clone all three next to each other; `cargo install --git` does not work yet.
+The [releases](https://github.com/CrispStrobe/crisp-docx/releases) have
+
+- `crisp-docx` for Linux, macOS and Windows,
+- `crisp-translate-full`, with alignment and offline translation, for Linux and macOS on
+  Apple processors. Keep its `lib` folder next to the program.
+- Python wheels for 3.10 to 3.12: `pip install` the file for your system.
+
+The Linux files need glibc 2.35 or newer (Ubuntu 22.04, Debian 12).
+
+From source, `crisp-docx` needs one command:
+
+```bash
+cargo install --git https://github.com/CrispStrobe/crisp-docx crisp-docx-cli
+```
+
+For `crisp-translate`, clone the two sister projects as well, since Cargo reads their
+manifests even for a build that does not use them:
 
 ```bash
 git clone --depth 1 https://github.com/CrispStrobe/crisp-docx
 git clone --depth 1 https://github.com/CrispStrobe/CrispEmbed
 git clone --depth 1 https://github.com/CrispStrobe/CrispASR
 cd crisp-docx
-cargo install --path crates/crisp-docx-cli         # crisp-docx
-cargo install --path crates/crisp-translate-cli    # crisp-translate, with LLM services
+cargo install --path crates/crisp-translate-cli    # with LLM services
 ```
 
 For [formatted words](#bold-and-italic-words-at-the-right-place) add `--features align`, for
 [offline translation](#offline-with-an-nmt-model) `--features nmt`, for both
 `--features full`. These compile C++ and need CMake, a C++17 compiler and the submodules
 (`git clone --recurse-submodules`).
-
-The [v0.1.0 release](https://github.com/CrispStrobe/crisp-docx/releases/tag/v0.1.0) has
-binaries and Python wheels for Linux, macOS and Windows. It is from May 2026 and lacks much
-of what is described here, for example `typography`, `sanitize`, `pipeline` and `--previous`.
 
 ## Quickstart
 
@@ -257,18 +267,31 @@ Without `--provider`, every provider whose API key is set is used, in this order
 Groq, Cerebras, OpenAI, Anthropic, Together, OpenRouter, Nebius, Scaleway, Mistral,
 Poe, Google. The later ones only get what the earlier ones fail at. A local Ollama
 has to be named.
+
+`--base-url` leads to another server, such as Ollama on another machine or LM Studio,
+llama.cpp and vLLM, which speak the protocol of OpenAI. No key is needed then; if
+`OPENAI_API_KEY` is set, it is sent to that server.
+
+```bash
+crisp-translate input.docx -o out.docx --target-lang German \
+    --provider openai --base-url http://localhost:1234/v1 --model qwen3-8b
+```
+
 `--concurrency 4` (default) translates four paragraphs in parallel.
 
 #### Offline, with an NMT model
 
 ```bash
-# In crisp-docx, with CrispASR next to it. Does not compile CrispEmbed.
+# In crisp-docx/translate. Compiles CrispASR, but not CrispEmbed.
 cargo build --release -p crisp-translate-cli --features nmt
 ./target/release/crisp-translate input.docx -o out.docx \
     --target-lang German \
     --provider nmt \
     --model /path/to/m2m100-418m-q8_0.gguf
 ```
+
+These models translate one sentence at a time, without the sentences around it, so a
+language model translates connected text better.
 
 #### What is translated and what is kept
 
@@ -297,7 +320,7 @@ sent to the provider.
 #### Bold and italic words at the right place
 
 ```bash
-# Cloud LLM (Groq) + format-preservation alignment encoder
+# In crisp-docx/translate: cloud LLM (Groq) + format-preservation alignment encoder
 cargo build --release -p crisp-translate-cli --features align
 ./target/release/crisp-translate input.docx -o out.docx \
     --target-lang German \
@@ -320,6 +343,19 @@ cargo build --release -p crisp-translate-cli --features full
 `--align-model` takes two kinds of GGUF. A word aligner made from `awesome-align-with-co` places formatting best; [download it ready to use](https://huggingface.co/cstr/awesome-align-co-GGUF) or [convert it yourself](https://github.com/CrispStrobe/CrispEmbed/blob/main/docs/word-alignment.md). General multilingual encoders such as `paraphrase-multilingual-MiniLM-L12-v2` work, too. `granite-embedding-97m-multilingual-r2` works too, but placed formatting slightly worse than MiniLM in our test. Decoder models do not work here.
 
 On 469 French-English and Romanian-English sentences with one formatted span each, the character-level F1 of the formatted span was 81 with awesome-align and 77 with MiniLM. The previous aligner reached 70 with MiniLM.
+
+For Chinese and Japanese take awesome-align. Three paragraphs of 100 to 140 words with one
+word in twelve bold (24 to 46 bold words per cell, so a rough guide):
+
+| Languages | awesome-align: right / missing | MiniLM: right / missing |
+|---|---|---|
+| English to French | 83 % / 8 % | 92 % / 16 % |
+| Romanian to English | 89 % / 20 % | 78 % / 15 % |
+| Chinese to English | 82 % / 6 % | 52 % / 27 % |
+| Japanese to English | 73 % / 47 % | 38 % / 75 % |
+
+"Right" is the share of bold words in the translation that should be bold, "missing" the
+share of those that should be bold and are not. Check Japanese documents by eye.
 
 #### A new version of a translated document
 
@@ -392,7 +428,8 @@ the token limit, refused or empty also counts as failed. So does one that is
 much too long for its source, as when a small model answers a one-word table cell
 with "Please provide the text"; the model gets a second try first. So does
 running text that comes back in the source language. If it does again, it is kept, and
-a warning names the paragraph. A failed paragraph
+a warning names the paragraph. The same goes for a paragraph with a single sentence in the
+source language; if that is a quotation, ignore the warning. A failed paragraph
 keeps its source text. After five failures in a row that are not about the text itself,
 the rest is not tried.
 
@@ -400,6 +437,11 @@ A warning also names paragraphs whose numbers differ from the source, e.g. "lack
 Check these: a converted unit is flagged like a mistake. Numbers of two digits count
 only if another one takes their place, since "12" may become "twelve". Single digits
 are not compared.
+
+A translation probably lacks a sentence if it has fewer sentences than the source and is
+clearly shorter than usual in this document. A language model is then asked once more. If
+that does not help, a warning names the paragraph. In a test this found about
+70 % of the paragraphs with a sentence taken out, and named less than 1 % of the complete ones.
 
 Finished translations are saved in `out.docx.progress.jsonl` during the run. If the
 run is interrupted or incomplete, run the same command again, also with another
@@ -442,22 +484,27 @@ Translation is only in the command line tool and the Rust crates.
 ## Build matrix
 
 ```bash
-# Default — fast, no C++ deps, OOXML-only
+# Fast, no C++ deps, OOXML-only; needs no other repository
 cargo build --workspace
 
-# `crisp-translate-cli` only; features are independent:
+# The translation crates have a workspace of their own. Fast without features
+cd translate
+cargo build --workspace
+
+# Features of `crisp-translate-cli`; they are independent:
 cargo build -p crisp-translate-cli --features nmt    # CrispASR (offline NMT)
 cargo build -p crisp-translate-cli --features align  # CrispEmbed (word alignment for format-preservation)
 cargo build -p crisp-translate-cli --features full   # both
 ```
 
-CrispEmbed and CrispASR are sibling-repo path deps; clone them next to this repo if you build with their respective features. See `.github/workflows/ci.yml` for the CI checkout pattern.
+CrispEmbed and CrispASR are sibling-repo path deps; clone both next to this repo to build anything in `translate`. See `.github/workflows/ci.yml` for the CI checkout pattern.
 
 ## Testing
 
 ```bash
 cargo test --workspace --exclude crisp-docx-py
-# 435 tests passing (December 2026)
+(cd translate && cargo test --workspace)
+# 441 tests passing together (December 2026)
 ```
 
 CI runs them on Linux and Windows for every pull request, and on macOS as well after a
@@ -468,6 +515,7 @@ Live-integration tests for the LLM providers are env-gated. Set
 exercise the real wire:
 
 ```bash
+cd translate
 CRISP_DOCX_LLM_LIVE_GROQ=1 GROQ_API_KEY=… \
     cargo test -p crisp-docx-llm --test live live_groq -- --nocapture
 ```

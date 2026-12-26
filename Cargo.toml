@@ -18,13 +18,17 @@ members = [
     "crates/crisp-docx-core",
     "crates/crisp-docx-cli",
     "crates/crisp-docx-py",
+]
+# They have their own workspace, translate/Cargo.toml, since they need CrispEmbed and
+# CrispASR next to this repository.
+exclude = [
     "crates/crisp-docx-align",
     "crates/crisp-docx-llm",
     "crates/crisp-translate-cli",
 ]
 
 [workspace.package]
-version      = "0.1.0"
+version      = "0.2.0"
 edition      = "2021"
 rust-version = "1.75"
 authors      = ["CrispStrobe"]
@@ -36,7 +40,7 @@ keywords     = ["docx", "ooxml", "office", "word", "footnotes"]
 categories   = ["text-processing", "filesystem"]
 
 [workspace.dependencies]
-crisp-docx-core = { path = "crates/crisp-docx-core", version = "0.1.0" }
+crisp-docx-core = { path = "crates/crisp-docx-core", version = "0.2.0" }
 
 # XML
 quick-xml = { version = "0.36", features = ["serialize"] }
@@ -50,18 +54,11 @@ anyhow    = "1"
 
 # CLI
 clap         = { version = "4", features = ["derive"] }
-serde        = { version = "1", features = ["derive"] }
 serde_json   = "1"
 
 # Logging
 tracing            = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-
-# Async + HTTP (LLM clients live here)
-tokio       = { version = "1", features = ["macros", "rt-multi-thread", "fs"] }
-reqwest     = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-async-trait = "0.1"
-futures     = "0.3"
 
 # PyO3
 pyo3 = { version = "0.22", features = ["extension-module"] }

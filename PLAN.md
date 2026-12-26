@@ -248,7 +248,7 @@ Out of original scope but landed naturally:
 - [x] Tag `v0.1.0` (exists).
 - [x] release.yml publishes `SHA256SUMS` for every release asset (binaries, wheels); the checksum job no longer depends on a checkout (`GH_REPO`).
 - [x] CI: concurrency (superseded runs cancelled), docs-only changes skipped, PR wheels on one Python per OS (full 3 × 3 on main).
-- [ ] **Tag `v0.2.0`** after the contract/pipeline PR merges: bump `workspace.package.version` and the `version = "0.1.0"` path-dep pins to `0.2.0`, rename `## [Unreleased]` in CHANGELOG.md to `## [0.2.0] — <date>`, then `git tag v0.2.0 && git push origin v0.2.0` (release.yml extracts the CHANGELOG section as the release notes).
+- [x] Release `v0.2.0`. For the next one: set the version in `Cargo.toml`, `translate/Cargo.toml` and `crates/crisp-docx-py/pyproject.toml`, raise `CRISPEMBED_REF` and `CRISPASR_REF` in ci.yml and release.yml, date the section in CHANGELOG.md, merge, then push the tag. release.yml compares the versions and takes the section as release notes. Pull requests that change release.yml or `scripts/package-translate.sh` build all files without publishing.
 - [ ] **Upload Python wheel to PyPI** — extend the wheels in CI to push to PyPI on tag.
 
 ### ✅ Phase I — Machine contract and publishing pipeline *(2026-12)*
@@ -347,17 +347,22 @@ shipped includes:
 
 Next, in this order:
 
-1. **Text without `.`, `!` or `?`** (verse, lists in one paragraph): alignment compares
-   sentences and has nothing to divide there.
-2. **Styles that a document lacks.** Converted notes keep the footnote styles where the
-   document defines none for endnotes. Word adds its own then.
+1. **Open a translated document in Word itself**, and try SmartArt made in Word (both below):
+   the only checks left that need a machine with Word.
+
+Japanese with `--preserve-formatting` stays weak: awesome-align finds 71 % of the sure gold
+links there, sentence by sentence (Chinese 87 %). It misses era names for years and
+transliterations, for example, so only a better model would help.
+
+Text without `.`, `!` or `?` is done: with CrispEmbed's alignment by pieces, 94 % instead of
+74 % of the bold words are at the right place (MiniLM, English to French, two paragraphs of 260 words).
+
+Decided against: endnote styles for documents that define only footnote styles. Word adds
+its own, but a conversion must not change `styles.xml`, so that converting back restores
+the document (`tests/independent_review_contracts.rs`).
 
 Doable from this repo's working tree, no external systems required:
 
-- **Install with one command.** `cargo install --git` fails even for `crisp-docx-cli`, because
-  the workspace has members with path dependencies on CrispEmbed and CrispASR. Give `align`,
-  `llm` and `crisp-translate-cli` a workspace of their own (`package.workspace`), or publish
-  `core` and `cli` (below). The README has the way with three clones.
 - **Open a translated document in Word itself.** `crisp-translate --preserve-formatting` was run on a real report with a local model; so far LibreOffice and the validator of the Open XML SDK have checked the results.
 - **Try SmartArt made in Word.** Only a constructed file was at hand.
 - **Tests for the `secrets` module in CrispSorter** — there's already a `keyring::mock::default_credential_builder` pattern used by `src/images/crisplens/secret.rs`. Mirror that for `src/secrets/mod.rs`.
@@ -367,7 +372,6 @@ Doable from this repo's working tree, no external systems required:
 Doable but needs an external nudge (you, the human, runs a command):
 
 - **Publish `crisp-docx-core` + `crisp-docx-cli` to crates.io.** PUBLISH.md has the two-command recipe; you run `cargo login` then ask me to continue. Same for PyPI — needs a token.
-- **Tag `v0.2.0`.** The binaries and wheels of v0.1.0 are from May 2026 and lack most of what the README describes. The tag starts release.yml.
 
 Out of scope (needs a separate decision):
 

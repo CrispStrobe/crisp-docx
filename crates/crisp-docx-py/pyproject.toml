@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name        = "crisp-docx"
-version     = "0.1.0"
+version     = "0.2.0"
 description = "Python bindings for crisp-docx-core (Rust OOXML surgery)."
 readme      = "../../README.md"
 license     = { text = "AGPL-3.0-or-later" }

@@ -5,17 +5,37 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
-Changes since the v0.1.0 release tag. The machine contract, `pipeline`
-and the new primitives are new features, so the next tag is `v0.2.0`.
+## [0.2.0] — 2026-12-26
 
 ### Fixed
+- Offline translation: a sentence that ends with a word of two letters, such as "it", goes
+  to the model on its own as well.
+- Offline translation (m2m100, WMT21, MADLAD) lost sentences of longer paragraphs without a
+  warning. These models know single sentences only and get them one at a time now.
+- The thoughts that local reasoning models put before their answer, such as
+  `<think>…</think>`, no longer end up in the document.
+- The `crisp-translate-full` download did not start, because the CrispEmbed and CrispASR
+  libraries were missing. They are in its `lib` folder now, and the release job starts each
+  program before it uploads it. It also runs on processors other than that of the build
+  machine, and on Linux with glibc 2.35 or newer.
 - Python: `NotesKind` has the name that the README always gave it. `PyNotesKind` still works.
 
 ### Changed
+- `crisp-docx-align`, `crisp-docx-llm` and `crisp-translate-cli` have a workspace of their
+  own in `translate/`: run cargo there to build them. Everything else no longer needs
+  CrispEmbed and CrispASR next to the repository, so
+  `cargo install --git https://github.com/CrispStrobe/crisp-docx crisp-docx-cli` works.
 - Converted notes get the styles for their new kind ("endnote text", "endnote reference" and
   so on) if the document has them, as Word does it. So far they kept those of the old kind.
 
 ### Added
+- `crisp-translate` asks the model again if a translation probably lacks a sentence, and
+  names the paragraph in a warning if it still does.
+- The same for a single sentence that is left in the source language. Until now only whole
+  paragraphs counted, and Chinese and Japanese ones only from 40 characters.
+- `crisp-translate --base-url`: another server for the provider, such as Ollama on another
+  machine, LM Studio, llama.cpp or vLLM. In `crisp-docx-llm`, providers with the protocol of
+  OpenAI need no API key if they have a `base_url`.
 - `crisp-translate --previous` keeps words that someone made bold, italic, underlined,
   struck through, highlighted or colored in the translation, as long as the formatting of the
   source paragraph is the same as before (core `Emphasis`, `Story::set_emphasis`).
@@ -313,5 +333,6 @@ CI (`.github/workflows/ci.yml`):
 - `cmd_check`'s relationship-target resolver computed wrong base for `_rels/.rels`.
 - `cmd_check` crashed with KeyError on docx without optional `word/settings.xml`.
 
-[Unreleased]: https://github.com/CrispStrobe/crisp-docx/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/CrispStrobe/crisp-docx/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/CrispStrobe/crisp-docx/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/CrispStrobe/crisp-docx/releases/tag/v0.1.0

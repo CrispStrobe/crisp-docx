@@ -34,6 +34,7 @@
 mod error;
 mod glossary;
 mod providers;
+mod sentences;
 mod translator;
 
 pub use error::Error;
@@ -41,4 +42,5 @@ pub use glossary::{Glossary, Term};
 pub use providers::{
     Language, ModelInfo, PromptStyle, Provider, ProviderConfig, ProviderKind, TranslateOptions,
 };
-pub use translator::{is_untranslated, LlmTranslator};
+pub use sentences::sentences;
+pub use translator::{is_untranslated, untranslated_sentences, LlmTranslator};
