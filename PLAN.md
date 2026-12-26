@@ -347,8 +347,18 @@ shipped includes:
 
 Next, in this order:
 
-1. **Text without `.`, `!` or `?`** (verse, lists in one paragraph): CrispEmbed aligns it by
-   pieces of a few words now. Try it on real documents with `--preserve-formatting`.
+1. **A workspace of its own for `align`, `llm` and `crisp-translate-cli`.** Their path
+   dependencies on CrispEmbed and CrispASR make `cargo install --git` fail even for
+   `crisp-docx-cli`, and nobody can build this repository without the two others next to it.
+   Tried without the three crates: `cargo install --git … crisp-docx-cli` works. To change
+   with it: CI, `scripts/package-translate.sh`, the README, and the second lock file.
+2. **Fewer bold words lost with `--preserve-formatting`.** On 200 words of fr-en, MiniLM
+   misses 18 to 24 % of the bold words, with or without sentence marks, awesome-align 6 %.
+   So the model is the limit now, not the length or the punctuation. Measure awesome-align
+   on ro, zh and ja too, and then decide whether to warn when a general encoder is used.
+
+Text without `.`, `!` or `?` is done: with CrispEmbed's alignment by pieces, 94 % instead of
+74 % of the bold words are at the right place (MiniLM, fr-en, two paragraphs of 260 words).
 
 Decided against: endnote styles for documents that define only footnote styles. Word adds
 its own, but a conversion must not change `styles.xml`, so that converting back restores
@@ -356,10 +366,6 @@ the document (`tests/independent_review_contracts.rs`).
 
 Doable from this repo's working tree, no external systems required:
 
-- **Install with one command.** `cargo install --git` fails even for `crisp-docx-cli`, because
-  the workspace has members with path dependencies on CrispEmbed and CrispASR. Give `align`,
-  `llm` and `crisp-translate-cli` a workspace of their own (`package.workspace`), or publish
-  `core` and `cli` (below). The README has the way with three clones.
 - **Open a translated document in Word itself.** `crisp-translate --preserve-formatting` was run on a real report with a local model; so far LibreOffice and the validator of the Open XML SDK have checked the results.
 - **Try SmartArt made in Word.** Only a constructed file was at hand.
 - **Tests for the `secrets` module in CrispSorter** — there's already a `keyring::mock::default_credential_builder` pattern used by `src/images/crisplens/secret.rs`. Mirror that for `src/secrets/mod.rs`.
