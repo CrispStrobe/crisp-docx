@@ -248,7 +248,7 @@ Out of original scope but landed naturally:
 - [x] Tag `v0.1.0` (exists).
 - [x] release.yml publishes `SHA256SUMS` for every release asset (binaries, wheels); the checksum job no longer depends on a checkout (`GH_REPO`).
 - [x] CI: concurrency (superseded runs cancelled), docs-only changes skipped, PR wheels on one Python per OS (full 3 × 3 on main).
-- [ ] **Tag `v0.2.0`** after the contract/pipeline PR merges: bump `workspace.package.version` and the `version = "0.1.0"` path-dep pins to `0.2.0`, rename `## [Unreleased]` in CHANGELOG.md to `## [0.2.0] — <date>`, then `git tag v0.2.0 && git push origin v0.2.0` (release.yml extracts the CHANGELOG section as the release notes).
+- [x] Release `v0.2.0`. For the next one: set the version in `Cargo.toml`, `crates/crisp-translate-cli/Cargo.toml` and `crates/crisp-docx-py/pyproject.toml`, date the section in CHANGELOG.md, merge, then push the tag. release.yml compares both versions and takes the section as release notes. Pull requests that change release.yml or `scripts/package-translate.sh` build all files without publishing.
 - [ ] **Upload Python wheel to PyPI** — extend the wheels in CI to push to PyPI on tag.
 
 ### ✅ Phase I — Machine contract and publishing pipeline *(2026-12)*
@@ -369,7 +369,6 @@ Doable from this repo's working tree, no external systems required:
 Doable but needs an external nudge (you, the human, runs a command):
 
 - **Publish `crisp-docx-core` + `crisp-docx-cli` to crates.io.** PUBLISH.md has the two-command recipe; you run `cargo login` then ask me to continue. Same for PyPI — needs a token.
-- **Tag `v0.2.0`.** The binaries and wheels of v0.1.0 are from May 2026 and lack most of what the README describes. The tag starts release.yml.
 
 Out of scope (needs a separate decision):
 

@@ -5,10 +5,13 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
-Changes since the v0.1.0 release tag. The machine contract, `pipeline`
-and the new primitives are new features, so the next tag is `v0.2.0`.
+## [0.2.0] — 2026-12-26
 
 ### Fixed
+- The `crisp-translate-full` download did not start, because the CrispEmbed and CrispASR
+  libraries were missing. They are in its `lib` folder now, and the release job starts each
+  program before it uploads it. It also runs on processors other than that of the build
+  machine, and on Linux with glibc 2.35 or newer.
 - Python: `NotesKind` has the name that the README always gave it. `PyNotesKind` still works.
 
 ### Changed
@@ -313,5 +316,6 @@ CI (`.github/workflows/ci.yml`):
 - `cmd_check`'s relationship-target resolver computed wrong base for `_rels/.rels`.
 - `cmd_check` crashed with KeyError on docx without optional `word/settings.xml`.
 
-[Unreleased]: https://github.com/CrispStrobe/crisp-docx/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/CrispStrobe/crisp-docx/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/CrispStrobe/crisp-docx/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/CrispStrobe/crisp-docx/releases/tag/v0.1.0

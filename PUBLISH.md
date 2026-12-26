@@ -12,7 +12,7 @@ The translator pipeline crates (`crisp-docx-llm`, `crisp-docx-align`, `crisp-tra
 ### Prereqs
 
 1. `cargo login <crates.io-token>` (one-time per machine).
-2. Bump the workspace version in `Cargo.toml::[workspace.package].version` if this isn't the first publish of `0.1.0`.
+2. Bump the workspace version in `Cargo.toml::[workspace.package].version` if this version is already published.
 
 ### Steps
 
@@ -50,9 +50,9 @@ Maturin builds platform wheels via the existing CI matrix
 
 ### A. Automated via GitHub Releases (preferred)
 
-1. Tag the repo: `git tag v0.1.0 && git push --tags`.
-2. CI builds wheels for Linux × macOS × Windows × Python 3.10 / 3.11 / 3.12 and uploads them as workflow artifacts.
-3. Download the `dist/` artifacts and `twine upload dist/*` against PyPI.
+1. Tag the repo: `git tag v0.2.0 && git push origin v0.2.0`.
+2. CI builds wheels for Linux × macOS × Windows × Python 3.10 / 3.11 / 3.12 and adds them to the GitHub release.
+3. Download the wheels from the release and `twine upload dist/*` against PyPI.
 
 (Or extend `.github/workflows/release.yml` to publish to PyPI directly via `maturin publish` with the [PyPI trusted-publisher](https://docs.pypi.org/trusted-publishers/) flow.)
 

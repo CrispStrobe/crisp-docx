@@ -41,7 +41,7 @@ optional deps (CrispEmbed for `crisp-docx-align`, CrispASR for
 Every workspace dep declaration looks like this:
 
 ```toml
-crisp-docx-core = { path = "crates/crisp-docx-core", version = "0.1.0" }
+crisp-docx-core = { path = "crates/crisp-docx-core", version = "0.2.0" }
 ```
 
 Both `path` and `version` are required:

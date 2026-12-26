@@ -95,8 +95,17 @@ Live-verified end-to-end translation pairs (May 2026):
 
 ## Install
 
-Cargo reads the manifests of two sister projects, also for a build that does not use them.
-So clone all three next to each other; `cargo install --git` does not work yet.
+The [releases](https://github.com/CrispStrobe/crisp-docx/releases) have
+
+- `crisp-docx` for Linux, macOS and Windows,
+- `crisp-translate-full`, with alignment and offline translation, for Linux and macOS on
+  Apple processors. Keep its `lib` folder next to the program.
+- Python wheels for 3.10 to 3.12: `pip install` the file for your system.
+
+The Linux files need glibc 2.35 or newer (Ubuntu 22.04, Debian 12).
+
+To build from source, clone the two sister projects as well, since Cargo reads their
+manifests even for a build that does not use them. `cargo install --git` does not work yet.
 
 ```bash
 git clone --depth 1 https://github.com/CrispStrobe/crisp-docx
@@ -111,10 +120,6 @@ For [formatted words](#bold-and-italic-words-at-the-right-place) add `--features
 [offline translation](#offline-with-an-nmt-model) `--features nmt`, for both
 `--features full`. These compile C++ and need CMake, a C++17 compiler and the submodules
 (`git clone --recurse-submodules`).
-
-The [v0.1.0 release](https://github.com/CrispStrobe/crisp-docx/releases/tag/v0.1.0) has
-binaries and Python wheels for Linux, macOS and Windows. It is from May 2026 and lacks much
-of what is described here, for example `typography`, `sanitize`, `pipeline` and `--previous`.
 
 ## Quickstart
 
