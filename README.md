@@ -290,6 +290,9 @@ cargo build --release -p crisp-translate-cli --features nmt
     --model /path/to/m2m100-418m-q8_0.gguf
 ```
 
+These models translate one sentence at a time, without the sentences around it, so a
+language model translates connected text better.
+
 #### What is translated and what is kept
 
 The main text, tables, text boxes, footnotes, endnotes, headers, footers, comments,
@@ -495,7 +498,7 @@ CrispEmbed and CrispASR are sibling-repo path deps; clone both next to this repo
 ```bash
 cargo test --workspace --exclude crisp-docx-py
 (cd translate && cargo test --workspace)
-# 438 tests passing together (December 2026)
+# 439 tests passing together (December 2026)
 ```
 
 CI runs them on Linux and Windows for every pull request, and on macOS as well after a

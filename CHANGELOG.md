@@ -8,6 +8,8 @@ versioning: [SemVer](https://semver.org/).
 ## [0.2.0] — 2026-12-26
 
 ### Fixed
+- Offline translation (m2m100, WMT21, MADLAD) lost sentences of longer paragraphs without a
+  warning. These models know single sentences only and get them one at a time now.
 - The thoughts that local reasoning models put before their answer, such as
   `<think>…</think>`, no longer end up in the document.
 - The `crisp-translate-full` download did not start, because the CrispEmbed and CrispASR

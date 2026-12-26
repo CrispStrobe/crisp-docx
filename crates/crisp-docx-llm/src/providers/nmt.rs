@@ -26,6 +26,7 @@
 use async_trait::async_trait;
 
 use super::{Language, ModelInfo, Provider, ProviderConfig, TranslateOptions};
+use crate::sentences::one_by_one;
 use crate::Error;
 
 pub(crate) struct NmtProvider {
@@ -131,13 +132,22 @@ impl Provider for NmtProvider {
             .session
             .lock()
             .map_err(|e| Error::Config(format!("nmt session mutex poisoned: {e}")))?;
-        let out = guard
-            .translate_text(text, src_code, tgt_code, opts.max_tokens as i32)
-            .map_err(|e| Error::BadResponse {
-                provider: "nmt",
-                reason: format!("translate_text failed: {e}"),
-            })?;
-        Ok(out)
+        let translate = |text: &str| {
+            let answer = guard.translate_text(text, src_code, tgt_code, opts.max_tokens as i32);
+            match answer {
+                Ok(out) if out.trim().is_empty() => Err(Error::Empty("nmt")),
+                Ok(out) => Ok(out),
+                Err(e) => Err(Error::BadResponse {
+                    provider: "nmt",
+                    reason: format!("translate_text failed: {e}"),
+                }),
+            }
+        };
+        // Gemma is a language model, to which the sentences around are a help.
+        if guard.backend().starts_with("gemma") {
+            return translate(text);
+        }
+        one_by_one(text, tgt_code, translate)
     }
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>, Error> {
