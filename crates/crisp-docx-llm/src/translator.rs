@@ -254,13 +254,34 @@ pub fn is_untranslated(text: &str, translation: &str) -> bool {
     10 * same >= 9 * words.len().max(total)
 }
 
+/// Removes what a reasoning model writes before its answer. Services keep that apart,
+/// but local servers often do not. Some leave out the mark at the beginning.
+fn without_thoughts(provider: &'static str, text: &str, out: String) -> Result<String, Error> {
+    for (start, end) in [
+        ("<think>", "</think>"),
+        ("<thinking>", "</thinking>"),
+        ("[THINK]", "[/THINK]"),
+    ] {
+        if text.contains(start) || text.contains(end) {
+            continue;
+        }
+        if let Some((_, answer)) = out.rsplit_once(end) {
+            return Ok(answer.trim().to_string());
+        }
+        if out.trim_start().starts_with(start) {
+            return Err(Error::Truncated(provider));
+        }
+    }
+    Ok(out)
+}
+
 /// Turns an answer that cannot be a translation of `text` into an error.
 fn check(
     provider: &'static str,
     text: &str,
     result: Result<String, Error>,
 ) -> Result<String, Error> {
-    let mut out = result?;
+    let mut out = without_thoughts(provider, text, result?)?;
     // Some models repeat the marks of the prompt.
     for (start, end) in [("<text>", "</text>"), ("<checked>", "</checked>")] {
         let bare = out.trim();
@@ -321,6 +342,27 @@ mod tests {
              the same as in <old>, and change only what is different.\n\n<old>The dog.</old>\n\
              <checked>Der Köter.</checked>\n\n<text>The old dog.</text>"
         ));
+    }
+
+    #[test]
+    fn thoughts_are_no_translation() {
+        let answer = |text: &str, out: &str| check("ollama", text, Ok(out.into()));
+        for out in [
+            "<think>\nA dog, so \"Hund\".\n</think>\n\nDer Hund.",
+            "A dog, so \"Hund\".\n</think>\nDer Hund.",
+            "[THINK]A dog.[/THINK]Der Hund.",
+            "<think></think><text>Der Hund.</text>",
+            "Der Hund.",
+        ] {
+            assert_eq!(answer("The dog.", out).unwrap(), "Der Hund.", "{out}");
+        }
+        let unfinished = answer("The dog.", "<think>A dog, so");
+        assert!(matches!(unfinished, Err(Error::Truncated("ollama"))));
+        let nothing = answer("The dog.", "<think>A dog.</think>\n");
+        assert!(matches!(nothing, Err(Error::Empty("ollama"))));
+        // A text about these marks keeps them.
+        let about = "The model writes <think> and </think>.";
+        assert_eq!(answer(about, about).unwrap(), about);
     }
 
     #[test]

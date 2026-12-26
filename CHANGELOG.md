@@ -5,14 +5,11 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
-### Added
-- `crisp-translate --base-url`: another server for the provider, such as Ollama on another
-  machine, LM Studio, llama.cpp or vLLM. In `crisp-docx-llm`, providers with the protocol of
-  OpenAI need no API key if they have a `base_url`.
-
 ## [0.2.0] — 2026-12-26
 
 ### Fixed
+- The thoughts that local reasoning models put before their answer, such as
+  `<think>…</think>`, no longer end up in the document.
 - The `crisp-translate-full` download did not start, because the CrispEmbed and CrispASR
   libraries were missing. They are in its `lib` folder now, and the release job starts each
   program before it uploads it. It also runs on processors other than that of the build
@@ -24,6 +21,9 @@ versioning: [SemVer](https://semver.org/).
   so on) if the document has them, as Word does it. So far they kept those of the old kind.
 
 ### Added
+- `crisp-translate --base-url`: another server for the provider, such as Ollama on another
+  machine, LM Studio, llama.cpp or vLLM. In `crisp-docx-llm`, providers with the protocol of
+  OpenAI need no API key if they have a `base_url`.
 - `crisp-translate --previous` keeps words that someone made bold, italic, underlined,
   struck through, highlighted or colored in the translation, as long as the formatting of the
   source paragraph is the same as before (core `Emphasis`, `Story::set_emphasis`).
