@@ -248,7 +248,7 @@ Out of original scope but landed naturally:
 - [x] Tag `v0.1.0` (exists).
 - [x] release.yml publishes `SHA256SUMS` for every release asset (binaries, wheels); the checksum job no longer depends on a checkout (`GH_REPO`).
 - [x] CI: concurrency (superseded runs cancelled), docs-only changes skipped, PR wheels on one Python per OS (full 3 × 3 on main).
-- [x] Release `v0.2.0`. For the next one: set the version in `Cargo.toml`, `crates/crisp-translate-cli/Cargo.toml` and `crates/crisp-docx-py/pyproject.toml`, date the section in CHANGELOG.md, merge, then push the tag. release.yml compares both versions and takes the section as release notes. Pull requests that change release.yml or `scripts/package-translate.sh` build all files without publishing.
+- [x] Release `v0.2.0`. For the next one: set the version in `Cargo.toml`, `translate/Cargo.toml` and `crates/crisp-docx-py/pyproject.toml`, raise `CRISPEMBED_REF` and `CRISPASR_REF` in ci.yml and release.yml, date the section in CHANGELOG.md, merge, then push the tag. release.yml compares the versions and takes the section as release notes. Pull requests that change release.yml or `scripts/package-translate.sh` build all files without publishing.
 - [ ] **Upload Python wheel to PyPI** — extend the wheels in CI to push to PyPI on tag.
 
 ### ✅ Phase I — Machine contract and publishing pipeline *(2026-12)*

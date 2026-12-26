@@ -10,9 +10,27 @@ const BEFORE_NUMBERS: [&str; 16] = [
     "Abs", "Art", "Kap",
 ];
 
+/// Short words with a vowel that are not at the end of a sentence, but abbreviations or
+/// numbers.
+const SHORT: [&str; 19] = [
+    "al", "ca", "co", "ed", "éd", "eg", "ep", "ev", "ex", "ib", "id", "ie", "op", "ii", "iv", "vi",
+    "ix", "xi", "ud",
+];
+
+/// Whether this is a word such as "it" or "zu", which is often the last of a sentence.
+fn is_short_word(word: &str, before_number: bool) -> bool {
+    let is_vowel = |c| "aeiouyäöüàáèéìíòóùúâêîôû".contains(c);
+    word.chars().count() == 2
+        && word.chars().all(char::is_lowercase)
+        && word.contains(is_vowel)
+        && !SHORT.contains(&word)
+        && !(word == "no" && before_number)
+}
+
 /// The sentences of a text, without the space around them. A full stop after a short
 /// word or number is taken for a part of it, as in "No. 2", "I.P." or "12. Mai", and so
-/// is one after a common abbreviation, as in "Prof. Lee" or "Fig. 3".
+/// is one after a common abbreviation, as in "Prof. Lee" or "Fig. 3". It does end the
+/// sentence after a word such as "it" or "so".
 pub fn sentences(text: &str) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut start = 0;
@@ -35,8 +53,9 @@ pub fn sentences(text: &str) -> Vec<Range<usize>> {
                     .rsplit(|c: char| !c.is_alphanumeric())
                     .next()
                     .unwrap_or_default();
-                let is_short = (1..3).contains(&word.chars().count());
                 let number = rest.trim_start().starts_with(|c: char| c.is_numeric());
+                let is_short =
+                    (1..3).contains(&word.chars().count()) && !is_short_word(word, number);
                 let is_abbreviation =
                     BEFORE_NAMES.contains(&word) || number && BEFORE_NUMBERS.contains(&word);
                 !(mark == '.' && (is_short || is_abbreviation))
@@ -119,6 +138,18 @@ mod tests {
                 "Eat it."
             ]
         );
+        assert_eq!(
+            of("Look at it. We do so. Mach es zu. Und dann?"),
+            ["Look at it.", "We do so.", "Mach es zu.", "Und dann?"]
+        );
+        for one in [
+            "Lee et al. 2012",
+            "Item no. 5",
+            "As in ch. 4",
+            "Ab ca. 1900",
+        ] {
+            assert_eq!(of(one), [one]);
+        }
         assert_eq!(of("  "), Vec::<String>::new());
     }
 

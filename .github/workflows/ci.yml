@@ -37,6 +37,10 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # The commits of the sibling repositories to build with. Their main branches change
+  # often and do not always fit together. release.yml has the same ones and checks it.
+  CRISPEMBED_REF: d084fb5b73123c305a446e5a16e17582a74e535b
+  CRISPASR_REF: d97475a0b3e48d42b742f843d1abc47c22421cc2
   RUSTFLAGS: "-Dwarnings"
 
 # Few jobs on purpose: a job runs for minutes but can wait an hour for a machine,
@@ -64,11 +68,13 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: CrispStrobe/CrispEmbed
+          ref: ${{ env.CRISPEMBED_REF }}
           path: CrispEmbed
           submodules: recursive
       - uses: actions/checkout@v5
         with:
           repository: CrispStrobe/CrispASR
+          ref: ${{ env.CRISPASR_REF }}
           path: CrispASR
           submodules: recursive
       - uses: dtolnay/rust-toolchain@stable
@@ -151,11 +157,13 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: CrispStrobe/CrispEmbed
+          ref: ${{ env.CRISPEMBED_REF }}
           path: CrispEmbed
           submodules: false
       - uses: actions/checkout@v5
         with:
           repository: CrispStrobe/CrispASR
+          ref: ${{ env.CRISPASR_REF }}
           path: CrispASR
           submodules: false
       - uses: dtolnay/rust-toolchain@stable

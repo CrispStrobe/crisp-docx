@@ -7,8 +7,10 @@
 //! those that are no translation. If they all fail, the last error is bubbled up via [`Error::AllProvidersFailed`].
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use crate::providers::{Language, PromptStyle, Provider, ProviderConfig, TranslateOptions};
+use crate::sentences::sentences;
 use crate::Error;
 
 /// Translation runner. Construct with [`LlmTranslator::new`] then add
@@ -120,8 +122,15 @@ impl LlmTranslator {
                 }
             };
             let untranslated = |out: &str| src.code != tgt.code && is_untranslated(text, out);
+            let some_untranslated = |out: &str| {
+                if src.code != tgt.code && p.reads_instructions() {
+                    untranslated_sentences(text, out)
+                } else {
+                    0
+                }
+            };
             let again = match &result {
-                Ok(out) => untranslated(out) || unused(out) > 0,
+                Ok(out) => untranslated(out) || some_untranslated(out) > 0 || unused(out) > 0,
                 Err(e) => matches!(e, Error::NotATranslation { .. }),
             };
             if again {
@@ -135,7 +144,8 @@ impl LlmTranslator {
                 let second = check(p.name(), text, second);
                 let is_better = match (&result, &second) {
                     (Ok(first), Ok(second)) => {
-                        let faults = |out: &str| (untranslated(out), unused(out));
+                        let faults =
+                            |out: &str| (untranslated(out), some_untranslated(out), unused(out));
                         faults(second) < faults(first)
                     }
                     (Err(_), _) => true,
@@ -236,7 +246,10 @@ pub fn is_untranslated(text: &str, translation: &str) -> bool {
         let first = w.chars().find(|c| c.is_alphanumeric());
         first.is_some_and(|c| c.is_alphabetic() && !c.is_uppercase()) && !w.contains("://")
     });
-    if text.trim().chars().count() < 40 || 2 * running.count() < words.len() {
+    // A Chinese or Japanese character says as much as two or three letters.
+    let width = |c: char| if c >= '\u{2e80}' { 5 } else { 2 };
+    let is_short = text.trim().chars().map(width).sum::<usize>() < 80;
+    if is_short || 2 * running.count() < words.len() {
         return false;
     }
     let mut left: HashMap<&str, usize> = HashMap::new();
@@ -252,6 +265,18 @@ pub fn is_untranslated(text: &str, translation: &str) -> bool {
         }
     }
     10 * same >= 9 * words.len().max(total)
+}
+
+/// The number of sentences of running text that a model left as they were. They can be
+/// right, as a quotation in a third language is.
+pub fn untranslated_sentences(text: &str, translation: &str) -> usize {
+    let translated = sentences(translation);
+    let stays = |from: &Range<usize>| {
+        let from = &text[from.clone()];
+        let mut to = translated.iter().map(|to| &translation[to.clone()]);
+        to.any(|to| is_untranslated(from, to))
+    };
+    sentences(text).iter().filter(|s| stays(s)).count()
 }
 
 /// Removes what a reasoning model writes before its answer. Services keep that apart,
@@ -409,6 +434,20 @@ mod tests {
         ));
         let german = "Ressourcen sind die materiellen Bedingungen einer Person: ihr Einkommen.";
         assert!(!is_untranslated(text, german));
+
+        let two = "The council met on Tuesday evening to talk about it. Nobody was absent.";
+        let half = "The council met on Tuesday evening to talk about it. Niemand fehlte.";
+        assert!(!is_untranslated(two, half));
+        assert_eq!(untranslated_sentences(two, half), 1);
+        assert_eq!(untranslated_sentences(two, german), 0);
+        let chinese = "他们昨天晚上在城里的图书馆讨论了这个问题。没有人缺席。";
+        let half = "他们昨天晚上在城里的图书馆讨论了这个问题。 Nobody was absent.";
+        assert_eq!(untranslated_sentences(chinese, half), 1);
+        // A name in Chinese stays as it is.
+        assert_eq!(
+            untranslated_sentences("北京大学。他来了。", "北京大学。 He came."),
+            0
+        );
         for same in [
             "http://www.example.org/about-us/the-different-partners",
             "Amaral, L. (2010) “Economia Portuguesa, as últimas décadas” Lisboa, Fundação dos Santos.",

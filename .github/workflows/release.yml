@@ -37,6 +37,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # The same commits as in ci.yml, so that a release is built from what was tested.
+  CRISPEMBED_REF: d084fb5b73123c305a446e5a16e17582a74e535b
+  CRISPASR_REF: d97475a0b3e48d42b742f843d1abc47c22421cc2
   # NOT -Dwarnings — see the feature steps in ci.yml.
   PUBLISH: ${{ github.event_name != 'pull_request' }}
 
@@ -65,6 +68,12 @@ jobs:
           for file in translate/Cargo.toml crates/crisp-docx-py/pyproject.toml; do
             grep -q "^version *= *\"$VERSION\"" "$file" || {
               echo "::error::$file has another version than $VERSION"
+              exit 1
+            }
+          done
+          for ref in "CRISPEMBED_REF: $CRISPEMBED_REF" "CRISPASR_REF: $CRISPASR_REF"; do
+            grep -qxF "  $ref" .github/workflows/ci.yml || {
+              echo "::error::ci.yml has another ${ref%%:*} than release.yml"
               exit 1
             }
           done
@@ -193,12 +202,14 @@ jobs:
         if: ${{ !cancelled() && matrix.full }}
         with:
           repository: CrispStrobe/CrispEmbed
+          ref: ${{ env.CRISPEMBED_REF }}
           path: CrispEmbed
           submodules: recursive
       - uses: actions/checkout@v5
         if: ${{ !cancelled() && matrix.full }}
         with:
           repository: CrispStrobe/CrispASR
+          ref: ${{ env.CRISPASR_REF }}
           path: CrispASR
           submodules: recursive
       - name: crisp-translate-full, build, pack and start the packed program

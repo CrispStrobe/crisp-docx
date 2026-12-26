@@ -428,7 +428,8 @@ the token limit, refused or empty also counts as failed. So does one that is
 much too long for its source, as when a small model answers a one-word table cell
 with "Please provide the text"; the model gets a second try first. So does
 running text that comes back in the source language. If it does again, it is kept, and
-a warning names the paragraph. A failed paragraph
+a warning names the paragraph. The same goes for a paragraph with a single sentence in the
+source language; if that is a quotation, ignore the warning. A failed paragraph
 keeps its source text. After five failures in a row that are not about the text itself,
 the rest is not tried.
 

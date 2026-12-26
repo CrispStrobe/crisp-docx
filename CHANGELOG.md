@@ -5,13 +5,11 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
-### Added
-- `crisp-translate` asks the model again if a translation probably lacks a sentence, and
-  names the paragraph in a warning if it still does.
-
 ## [0.2.0] — 2026-12-26
 
 ### Fixed
+- Offline translation: a sentence that ends with a word of two letters, such as "it", goes
+  to the model on its own as well.
 - Offline translation (m2m100, WMT21, MADLAD) lost sentences of longer paragraphs without a
   warning. These models know single sentences only and get them one at a time now.
 - The thoughts that local reasoning models put before their answer, such as
@@ -31,6 +29,10 @@ versioning: [SemVer](https://semver.org/).
   so on) if the document has them, as Word does it. So far they kept those of the old kind.
 
 ### Added
+- `crisp-translate` asks the model again if a translation probably lacks a sentence, and
+  names the paragraph in a warning if it still does.
+- The same for a single sentence that is left in the source language. Until now only whole
+  paragraphs counted, and Chinese and Japanese ones only from 40 characters.
 - `crisp-translate --base-url`: another server for the provider, such as Ollama on another
   machine, LM Studio, llama.cpp or vLLM. In `crisp-docx-llm`, providers with the protocol of
   OpenAI need no API key if they have a `base_url`.

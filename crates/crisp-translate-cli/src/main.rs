@@ -30,8 +30,8 @@ use crisp_docx_align::{estimate_links, word_ranges};
 use crisp_docx_core::ns::PART_DOCUMENT;
 use crisp_docx_core::{is_right_to_left, Emphasis, Links, Story, Translation, WordLinks};
 use crisp_docx_llm::{
-    is_untranslated, Glossary, Language, LlmTranslator, ProviderConfig, ProviderKind,
-    TranslateOptions,
+    is_untranslated, untranslated_sentences, Glossary, Language, LlmTranslator, ProviderConfig,
+    ProviderKind, TranslateOptions,
 };
 
 mod gaps;
@@ -516,6 +516,8 @@ async fn main() -> Result<ExitCode> {
     let mut translations: Vec<Option<Translation>> = vec![None; paragraphs.len()];
     let mut succeeded = 0;
     let mut untranslated = Vec::new();
+    let mut partly = Vec::new();
+    let is_other = Language::parse(&cli.source_lang).code != Language::parse(&cli.target_lang).code;
     let mut without_change = Vec::new();
     let mut without_term: Vec<(&str, Vec<&str>)> = Vec::new();
     let mut other_numbers: Vec<String> = Vec::new();
@@ -537,6 +539,8 @@ async fn main() -> Result<ExitCode> {
         succeeded += 1;
         if is_untranslated(source, &text) {
             untranslated.push(name.as_str());
+        } else if kept[i].is_none() && is_other && untranslated_sentences(source, &text) > 0 {
+            partly.push(name.as_str());
         }
         let is_ignored = |piece: &&str| {
             let earlier = earlier.get(piece).map(|(_, to)| *to);
@@ -617,6 +621,13 @@ async fn main() -> Result<ExitCode> {
             "warning: the model returned {} paragraph(s) in the source language: {}",
             untranslated.len(),
             untranslated.join(", ")
+        );
+    }
+    if !partly.is_empty() {
+        eprintln!(
+            "warning: {} translation(s) contain a sentence in the source language: {}",
+            partly.len(),
+            partly.join(", ")
         );
     }
     if !without_change.is_empty() {

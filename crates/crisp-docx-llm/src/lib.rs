@@ -43,4 +43,4 @@ pub use providers::{
     Language, ModelInfo, PromptStyle, Provider, ProviderConfig, ProviderKind, TranslateOptions,
 };
 pub use sentences::sentences;
-pub use translator::{is_untranslated, LlmTranslator};
+pub use translator::{is_untranslated, untranslated_sentences, LlmTranslator};
