@@ -5,12 +5,6 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
-### Changed
-- `crisp-docx-align`, `crisp-docx-llm` and `crisp-translate-cli` have a workspace of their
-  own in `translate/`: run cargo there to build them. Everything else no longer needs
-  CrispEmbed and CrispASR next to the repository, so
-  `cargo install --git https://github.com/CrispStrobe/crisp-docx crisp-docx-cli` works.
-
 ## [0.2.0] — 2026-12-26
 
 ### Fixed
@@ -23,6 +17,10 @@ versioning: [SemVer](https://semver.org/).
 - Python: `NotesKind` has the name that the README always gave it. `PyNotesKind` still works.
 
 ### Changed
+- `crisp-docx-align`, `crisp-docx-llm` and `crisp-translate-cli` have a workspace of their
+  own in `translate/`: run cargo there to build them. Everything else no longer needs
+  CrispEmbed and CrispASR next to the repository, so
+  `cargo install --git https://github.com/CrispStrobe/crisp-docx crisp-docx-cli` works.
 - Converted notes get the styles for their new kind ("endnote text", "endnote reference" and
   so on) if the document has them, as Word does it. So far they kept those of the old kind.
 
