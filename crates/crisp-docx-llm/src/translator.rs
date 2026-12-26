@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
+use crate::comments::{added_lines, without_comments};
 use crate::providers::{Language, PromptStyle, Provider, ProviderConfig, TranslateOptions};
 use crate::sentences::sentences;
 use crate::Error;
@@ -113,7 +114,12 @@ impl LlmTranslator {
         for (i, p) in self.providers.iter().enumerate() {
             let is_last = i + 1 == self.providers.len();
             opts.retries = self.options.retries.min(if is_last { u32::MAX } else { 2 });
-            let mut result = check(p.name(), text, p.translate(text, &src, &tgt, &opts).await);
+            let mut result = check(
+                p.name(),
+                text,
+                &tgt,
+                p.translate(text, &src, &tgt, &opts).await,
+            );
             let unused = |out: &str| {
                 if p.reads_instructions() {
                     opts.glossary.unused(text, out).len()
@@ -129,8 +135,20 @@ impl LlmTranslator {
                     0
                 }
             };
+            let added = |out: &str| {
+                if p.reads_instructions() {
+                    added_lines(text, out)
+                } else {
+                    0
+                }
+            };
             let again = match &result {
-                Ok(out) => untranslated(out) || some_untranslated(out) > 0 || unused(out) > 0,
+                Ok(out) => {
+                    untranslated(out)
+                        || some_untranslated(out) > 0
+                        || added(out) > 0
+                        || unused(out) > 0
+                }
                 Err(e) => matches!(e, Error::NotATranslation { .. }),
             };
             if again {
@@ -141,11 +159,17 @@ impl LlmTranslator {
                     PromptStyle::Fluent => PromptStyle::PreserveOrder,
                 };
                 let second = p.translate(text, &src, &tgt, &other).await;
-                let second = check(p.name(), text, second);
+                let second = check(p.name(), text, &tgt, second);
                 let is_better = match (&result, &second) {
                     (Ok(first), Ok(second)) => {
-                        let faults =
-                            |out: &str| (untranslated(out), some_untranslated(out), unused(out));
+                        let faults = |out: &str| {
+                            (
+                                untranslated(out),
+                                some_untranslated(out),
+                                added(out),
+                                unused(out),
+                            )
+                        };
                         faults(second) < faults(first)
                     }
                     (Err(_), _) => true,
@@ -304,17 +328,13 @@ fn without_thoughts(provider: &'static str, text: &str, out: String) -> Result<S
 fn check(
     provider: &'static str,
     text: &str,
+    target: &Language,
     result: Result<String, Error>,
 ) -> Result<String, Error> {
     let mut out = without_thoughts(provider, text, result?)?;
-    // Some models repeat the marks of the prompt.
-    for (start, end) in [("<text>", "</text>"), ("<checked>", "</checked>")] {
-        let bare = out.trim();
-        let bare = bare.strip_prefix(start).unwrap_or(bare);
-        let bare = bare.strip_suffix(end).unwrap_or(bare);
-        if bare.len() < out.trim().len() && !text.contains(start) && !text.contains(end) {
-            out = bare.to_string();
-        }
+    let bare = without_comments(text, &out, &target.name);
+    if bare.len() < out.trim().len() {
+        out = bare;
     }
     if text.trim().is_empty() {
         return Ok(out);
@@ -371,7 +391,9 @@ mod tests {
 
     #[test]
     fn thoughts_are_no_translation() {
-        let answer = |text: &str, out: &str| check("ollama", text, Ok(out.into()));
+        let answer = |text: &str, out: &str| {
+            check("ollama", text, &Language::parse("German"), Ok(out.into()))
+        };
         for out in [
             "<think>\nA dog, so \"Hund\".\n</think>\n\nDer Hund.",
             "A dog, so \"Hund\".\n</think>\nDer Hund.",
@@ -405,7 +427,9 @@ mod tests {
 
     #[test]
     fn answers_that_are_no_translation() {
-        let of = |text: &str, out: &str| check("x", text, Ok(out.to_string()));
+        let of = |text: &str, out: &str| {
+            check("x", text, &Language::parse("German"), Ok(out.to_string()))
+        };
         assert!(of("Source", "المصدر").is_ok());
         assert!(of("GmbH", "Gesellschaft mit beschränkter Haftung").is_ok());
         assert!(of("中华人民共和国", "The People's Republic of China").is_ok());

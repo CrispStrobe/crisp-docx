@@ -5,6 +5,11 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- Comments of the model, such as "Here is the translation:" or "Note: …", and quotation
+  marks or asterisks around the whole answer no longer end up in the document. Other lines
+  that the source does not have lead to a second try, and to a warning if they come again.
+
 ## [0.2.0] — 2026-12-26
 
 ### Fixed

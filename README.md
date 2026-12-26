@@ -429,7 +429,10 @@ much too long for its source, as when a small model answers a one-word table cel
 with "Please provide the text"; the model gets a second try first. So does
 running text that comes back in the source language. If it does again, it is kept, and
 a warning names the paragraph. The same goes for a paragraph with a single sentence in the
-source language; if that is a quotation, ignore the warning. A failed paragraph
+source language; if that is a quotation, ignore the warning.
+What a model writes around the translation ("Here is the translation:", notes, quotation
+marks) is removed if the source has nothing like it. If other lines are left that the
+source does not have, the model is asked again, and then a warning names the paragraph. A failed paragraph
 keeps its source text. After five failures in a row that are not about the text itself,
 the rest is not tried.
 
@@ -504,7 +507,7 @@ CrispEmbed and CrispASR are sibling-repo path deps; clone both next to this repo
 ```bash
 cargo test --workspace --exclude crisp-docx-py
 (cd translate && cargo test --workspace)
-# 441 tests passing together (December 2026)
+# 443 tests passing together (December 2026)
 ```
 
 CI runs them on Linux and Windows for every pull request, and on macOS as well after a

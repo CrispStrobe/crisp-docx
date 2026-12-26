@@ -31,12 +31,14 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 
+mod comments;
 mod error;
 mod glossary;
 mod providers;
 mod sentences;
 mod translator;
 
+pub use comments::added_lines;
 pub use error::Error;
 pub use glossary::{Glossary, Term};
 pub use providers::{
