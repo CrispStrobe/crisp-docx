@@ -347,10 +347,12 @@ shipped includes:
 
 Next, in this order:
 
-1. **Japanese with `--preserve-formatting`.** Even awesome-align misses 47 % of the bold words
-   (Chinese 6 %, French 8 %, Romanian 20 %; table in the README). Find out whether the links
-   are missing or the way from links to runs drops them, for example because the gold
-   standard counts single characters or particles as words.
+1. **Open a translated document in Word itself**, and try SmartArt made in Word (both below):
+   the only checks left that need a machine with Word.
+
+Japanese with `--preserve-formatting` stays weak: awesome-align finds 71 % of the sure gold
+links there, sentence by sentence (Chinese 87 %). It misses era names for years and
+transliterations, for example, so only a better model would help.
 
 Text without `.`, `!` or `?` is done: with CrispEmbed's alignment by pieces, 94 % instead of
 74 % of the bold words are at the right place (MiniLM, fr-en, two paragraphs of 260 words).
