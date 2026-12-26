@@ -432,7 +432,16 @@ a warning names the paragraph. The same goes for a paragraph with a single sente
 source language; if that is a quotation, ignore the warning.
 What a model writes around the translation ("Here is the translation:", notes, quotation
 marks) is removed if the source has nothing like it. If other lines are left that the
-source does not have, the model is asked again, and then a warning names the paragraph. A failed paragraph
+source does not have, the model is asked again, and then a warning names the paragraph.
+
+Warnings show how a paragraph begins in the output, so that you can search for it in Word:
+
+```text
+warning: 1 translation(s) contain a sentence in the source language:
+  017 “Der Rat tagte am Dienstag im Rathaus der Stadt und …”
+```
+
+A failed paragraph
 keeps its source text. After five failures in a row that are not about the text itself,
 the rest is not tried.
 
@@ -507,7 +516,7 @@ CrispEmbed and CrispASR are sibling-repo path deps; clone both next to this repo
 ```bash
 cargo test --workspace --exclude crisp-docx-py
 (cd translate && cargo test --workspace)
-# 443 tests passing together (December 2026)
+# 444 tests passing together (December 2026)
 ```
 
 CI runs them on Linux and Windows for every pull request, and on macOS as well after a

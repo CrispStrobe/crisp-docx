@@ -520,7 +520,7 @@ async fn main() -> Result<ExitCode> {
     let mut longer = Vec::new();
     let is_other = Language::parse(&cli.source_lang).code != Language::parse(&cli.target_lang).code;
     let mut without_change = Vec::new();
-    let mut without_term: Vec<(&str, Vec<&str>)> = Vec::new();
+    let mut without_term: Vec<(&str, Vec<String>)> = Vec::new();
     let mut other_numbers: Vec<String> = Vec::new();
     for &i in &with_words {
         let name = &names[i];
@@ -530,44 +530,46 @@ async fn main() -> Result<ExitCode> {
             (None, Ok(text)) => text,
             (None, Err(piece)) => {
                 if let Some(e) = errors.get(piece) {
+                    let place = place(name, source);
                     eprintln!(
-                        "warning: paragraph {name}: not translated, keeping the source text: {e}"
+                        "warning: paragraph {place}: not translated, keeping the source text: {e}"
                     );
                 }
                 continue;
             }
         };
         succeeded += 1;
+        let place = place(name, &text);
         if is_untranslated(source, &text) {
-            untranslated.push(name.as_str());
+            untranslated.push(place.clone());
         } else if kept[i].is_none() && is_other && untranslated_sentences(source, &text) > 0 {
-            partly.push(name.as_str());
+            partly.push(place.clone());
         }
         if kept[i].is_none() && added_lines(source, &text) > 0 {
-            longer.push(name.as_str());
+            longer.push(place.clone());
         }
         let is_ignored = |piece: &&str| {
             let earlier = earlier.get(piece).map(|(_, to)| *to);
             earlier.is_some() && earlier == progress.get(piece)
         };
         if kept[i].is_none() && pieces::pieces(source).iter().any(is_ignored) {
-            without_change.push(name.as_str());
+            without_change.push(place.clone());
         }
         let (lost, new) = numbers::changed(source, &text);
         if !lost.is_empty() {
-            other_numbers.push(format!("{name} lacks {}", lost.join(" and ")));
+            other_numbers.push(format!("{place} lacks {}", lost.join(" and ")));
         }
         if !new.is_empty() {
             other_numbers.push(format!(
-                "{name} has {}, which the source has not",
+                "{place} has {}, which the source has not",
                 new.join(" and ")
             ));
         }
         for term in glossary.unused(source, &text) {
             let term = term.source.as_str();
             match without_term.iter_mut().find(|(t, _)| *t == term) {
-                Some((_, names)) => names.push(name),
-                None => without_term.push((term, vec![name])),
+                Some((_, places)) => places.push(place.clone()),
+                None => without_term.push((term, vec![place.clone()])),
             }
         }
 
@@ -577,7 +579,7 @@ async fn main() -> Result<ExitCode> {
         let mut run_formatting = false;
         #[cfg(feature = "align")]
         if let Some(model) = aligner.as_mut() {
-            if let Some(aligned) = align_words(model, name, source, &text) {
+            if let Some(aligned) = align_words(model, &place, source, &text) {
                 links = aligned;
                 run_formatting = true;
             }
@@ -608,55 +610,55 @@ async fn main() -> Result<ExitCode> {
         })
         .collect();
     let pairs: Vec<(&str, &str)> = new.iter().map(|(_, pair)| *pair).collect();
-    let short: Vec<&str> = omissions::omissions(&pairs)
+    let short: Vec<String> = omissions::omissions(&pairs)
         .into_iter()
-        .map(|i| new[i].0)
+        .map(|i| place(new[i].0, new[i].1 .1))
         .collect();
     if !short.is_empty() {
         eprintln!(
             "warning: check {} paragraph(s) whose translation is short and has fewer sentences \
-             than the source: {}",
+             than the source:{}",
             short.len(),
-            short.join(", ")
+            list(&short)
         );
     }
     if !untranslated.is_empty() {
         eprintln!(
-            "warning: the model returned {} paragraph(s) in the source language: {}",
+            "warning: the model returned {} paragraph(s) in the source language:{}",
             untranslated.len(),
-            untranslated.join(", ")
+            list(&untranslated)
         );
     }
     if !longer.is_empty() {
         eprintln!(
             "warning: {} translation(s) have more lines than the source, perhaps a comment of the \
-             model: {}",
+             model:{}",
             longer.len(),
-            longer.join(", ")
+            list(&longer)
         );
     }
     if !partly.is_empty() {
         eprintln!(
-            "warning: {} translation(s) contain a sentence in the source language: {}",
+            "warning: {} translation(s) contain a sentence in the source language:{}",
             partly.len(),
-            partly.join(", ")
+            list(&partly)
         );
     }
     if !without_change.is_empty() {
         eprintln!(
             "warning: check {} paragraph(s) that have changed in the source but have the same \
-             translation as before: {}",
+             translation as before:{}",
             without_change.len(),
-            without_change.join(", ")
+            list(&without_change)
         );
     }
     for change in other_numbers {
         eprintln!("warning: check the numbers: the translation of paragraph {change}");
     }
-    for (term, names) in without_term {
+    for (term, places) in without_term {
         eprintln!(
-            "warning: {term:?} is not translated as in the glossary in paragraph(s) {}",
-            names.join(", ")
+            "warning: {term:?} is not translated as in the glossary in paragraph(s){}",
+            list(&places)
         );
     }
 
@@ -794,6 +796,27 @@ fn align_words(
     };
     eprintln!("warning: paragraph {paragraph}: formatting not carried over: {problem}");
     None
+}
+
+/// The name of a paragraph with the beginning of its `text`, by which it can be found.
+fn place(name: &str, text: &str) -> String {
+    const LENGTH: usize = 50;
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let Some((end, _)) = text.char_indices().nth(LENGTH) else {
+        return format!("{name} “{text}”");
+    };
+    let start = &text[..end];
+    // Not in the middle of a word, if there are spaces.
+    let start = match start.rsplit_once(' ') {
+        Some((words, _)) if !text[end..].starts_with(' ') => words,
+        _ => start,
+    };
+    format!("{name} “{start} …”")
+}
+
+/// Each place in a line of its own.
+fn list(places: &[String]) -> String {
+    places.iter().map(|place| format!("\n  {place}")).collect()
 }
 
 /// Add the labels among `texts` that can follow one in `progress`.
@@ -1205,6 +1228,21 @@ mod tests {
             format!("<w:document><w:body>{body}</w:body></w:document>").into_bytes(),
         );
         zip
+    }
+
+    #[test]
+    fn places_can_be_found() {
+        assert_eq!(place("003", "Der\tRat."), "003 “Der Rat.”");
+        let long = "Der Rat tagte am Dienstag im Rathaus der Stadt und sprach lange darüber.";
+        assert_eq!(
+            place("notes 1", long),
+            "notes 1 “Der Rat tagte am Dienstag im Rathaus der Stadt und …”"
+        );
+        assert!(place("0", &"水".repeat(60)).contains(&("水".repeat(50) + " …”")));
+        assert_eq!(
+            list(&["0 “A”".into(), "1 “B”".into()]),
+            "\n  0 “A”\n  1 “B”"
+        );
     }
 
     /// `Story` formats words by the same rules as `transfer_format_via_words`.

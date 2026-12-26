@@ -5,6 +5,9 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- `crisp-translate`: warnings show how each paragraph begins, not only its number.
+
 ### Fixed
 - Comments of the model, such as "Here is the translation:" or "Note: …", and quotation
   marks or asterisks around the whole answer no longer end up in the document. Other lines
