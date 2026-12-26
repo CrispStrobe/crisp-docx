@@ -62,10 +62,12 @@ jobs:
             echo "::error::The tag is $TAG, but Cargo.toml has version $VERSION"
             exit 1
           fi
-          grep -q "^version *= *\"$VERSION\"" crates/crisp-docx-py/pyproject.toml || {
-            echo "::error::crates/crisp-docx-py/pyproject.toml has another version than $VERSION"
-            exit 1
-          }
+          for file in translate/Cargo.toml crates/crisp-docx-py/pyproject.toml; do
+            grep -q "^version *= *\"$VERSION\"" "$file" || {
+              echo "::error::$file has another version than $VERSION"
+              exit 1
+            }
+          done
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "Resolved tag: $TAG"
       - name: Extract changelog section
@@ -111,17 +113,6 @@ jobs:
         with:
           ref: ${{ inputs.tag }}
           path: crisp-docx
-      # The manifests of the workspace need both sister projects; nothing of them is built.
-      - uses: actions/checkout@v5
-        with:
-          repository: CrispStrobe/CrispEmbed
-          path: CrispEmbed
-          submodules: false
-      - uses: actions/checkout@v5
-        with:
-          repository: CrispStrobe/CrispASR
-          path: CrispASR
-          submodules: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.targets }}
@@ -221,16 +212,6 @@ jobs:
         with:
           ref: ${{ inputs.tag }}
           path: crisp-docx
-      - uses: actions/checkout@v5
-        with:
-          repository: CrispStrobe/CrispEmbed
-          path: CrispEmbed
-          submodules: false
-      - uses: actions/checkout@v5
-        with:
-          repository: CrispStrobe/CrispASR
-          path: CrispASR
-          submodules: false
       - uses: dtolnay/rust-toolchain@stable
       - id: py310
         uses: actions/setup-python@v6

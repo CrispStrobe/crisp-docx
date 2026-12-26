@@ -104,16 +104,21 @@ The [releases](https://github.com/CrispStrobe/crisp-docx/releases) have
 
 The Linux files need glibc 2.35 or newer (Ubuntu 22.04, Debian 12).
 
-To build from source, clone the two sister projects as well, since Cargo reads their
-manifests even for a build that does not use them. `cargo install --git` does not work yet.
+From source, `crisp-docx` needs one command:
+
+```bash
+cargo install --git https://github.com/CrispStrobe/crisp-docx crisp-docx-cli
+```
+
+For `crisp-translate`, clone the two sister projects as well, since Cargo reads their
+manifests even for a build that does not use them:
 
 ```bash
 git clone --depth 1 https://github.com/CrispStrobe/crisp-docx
 git clone --depth 1 https://github.com/CrispStrobe/CrispEmbed
 git clone --depth 1 https://github.com/CrispStrobe/CrispASR
 cd crisp-docx
-cargo install --path crates/crisp-docx-cli         # crisp-docx
-cargo install --path crates/crisp-translate-cli    # crisp-translate, with LLM services
+cargo install --path crates/crisp-translate-cli    # with LLM services
 ```
 
 For [formatted words](#bold-and-italic-words-at-the-right-place) add `--features align`, for
@@ -277,7 +282,7 @@ crisp-translate input.docx -o out.docx --target-lang German \
 #### Offline, with an NMT model
 
 ```bash
-# In crisp-docx, with CrispASR next to it. Does not compile CrispEmbed.
+# In crisp-docx/translate. Compiles CrispASR, but not CrispEmbed.
 cargo build --release -p crisp-translate-cli --features nmt
 ./target/release/crisp-translate input.docx -o out.docx \
     --target-lang German \
@@ -312,7 +317,7 @@ sent to the provider.
 #### Bold and italic words at the right place
 
 ```bash
-# Cloud LLM (Groq) + format-preservation alignment encoder
+# In crisp-docx/translate: cloud LLM (Groq) + format-preservation alignment encoder
 cargo build --release -p crisp-translate-cli --features align
 ./target/release/crisp-translate input.docx -o out.docx \
     --target-lang German \
@@ -457,22 +462,27 @@ Translation is only in the command line tool and the Rust crates.
 ## Build matrix
 
 ```bash
-# Default — fast, no C++ deps, OOXML-only
+# Fast, no C++ deps, OOXML-only; needs no other repository
 cargo build --workspace
 
-# `crisp-translate-cli` only; features are independent:
+# The translation crates have a workspace of their own. Fast without features
+cd translate
+cargo build --workspace
+
+# Features of `crisp-translate-cli`; they are independent:
 cargo build -p crisp-translate-cli --features nmt    # CrispASR (offline NMT)
 cargo build -p crisp-translate-cli --features align  # CrispEmbed (word alignment for format-preservation)
 cargo build -p crisp-translate-cli --features full   # both
 ```
 
-CrispEmbed and CrispASR are sibling-repo path deps; clone them next to this repo if you build with their respective features. See `.github/workflows/ci.yml` for the CI checkout pattern.
+CrispEmbed and CrispASR are sibling-repo path deps; clone both next to this repo to build anything in `translate`. See `.github/workflows/ci.yml` for the CI checkout pattern.
 
 ## Testing
 
 ```bash
 cargo test --workspace --exclude crisp-docx-py
-# 435 tests passing (December 2026)
+(cd translate && cargo test --workspace)
+# 438 tests passing together (December 2026)
 ```
 
 CI runs them on Linux and Windows for every pull request, and on macOS as well after a
@@ -483,6 +493,7 @@ Live-integration tests for the LLM providers are env-gated. Set
 exercise the real wire:
 
 ```bash
+cd translate
 CRISP_DOCX_LLM_LIVE_GROQ=1 GROQ_API_KEY=… \
     cargo test -p crisp-docx-llm --test live live_groq -- --nocapture
 ```

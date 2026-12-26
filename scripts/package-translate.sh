@@ -46,12 +46,12 @@ cmake -S "$asr" -B "$build/asr" "${common[@]}" -DBUILD_SHARED_LIBS=ON \
 cmake --build "$build/asr" --target crispasr-lib --parallel "${JOBS:-4}"
 
 (
-    cd "$root"
+    cd "$root/translate"
     CRISPEMBED_SYS_LIB_DIR="$build/embed" CRISPASR_SYS_LIB_DIR="$build/asr" \
         RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-rpath,$rpath" \
         cargo build --release --target "$target" -p crisp-translate-cli --features full
 )
-binary="${CARGO_TARGET_DIR:-$root/target}/$target/release/crisp-translate"
+binary="${CARGO_TARGET_DIR:-$root/translate/target}/$target/release/crisp-translate"
 
 stage="$build/stage"
 rm -rf "$stage"

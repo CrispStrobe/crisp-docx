@@ -347,12 +347,7 @@ shipped includes:
 
 Next, in this order:
 
-1. **A workspace of its own for `align`, `llm` and `crisp-translate-cli`.** Their path
-   dependencies on CrispEmbed and CrispASR make `cargo install --git` fail even for
-   `crisp-docx-cli`, and nobody can build this repository without the two others next to it.
-   Tried without the three crates: `cargo install --git … crisp-docx-cli` works. To change
-   with it: CI, `scripts/package-translate.sh`, the README, and the second lock file.
-2. **Fewer bold words lost with `--preserve-formatting`.** On 200 words of fr-en, MiniLM
+1. **Fewer bold words lost with `--preserve-formatting`.** On 200 words of fr-en, MiniLM
    misses 18 to 24 % of the bold words, with or without sentence marks, awesome-align 6 %.
    So the model is the limit now, not the length or the punctuation. Measure awesome-align
    on ro, zh and ja too, and then decide whether to warn when a general encoder is used.

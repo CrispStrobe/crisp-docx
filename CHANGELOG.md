@@ -5,6 +5,12 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- `crisp-docx-align`, `crisp-docx-llm` and `crisp-translate-cli` have a workspace of their
+  own in `translate/`: run cargo there to build them. Everything else no longer needs
+  CrispEmbed and CrispASR next to the repository, so
+  `cargo install --git https://github.com/CrispStrobe/crisp-docx crisp-docx-cli` works.
+
 ## [0.2.0] — 2026-12-26
 
 ### Fixed

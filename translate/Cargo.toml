@@ -1,0 +1,46 @@
+# Workspace of the translation crates. They depend on CrispEmbed and CrispASR, which
+# cargo wants to find next to this repository even if no feature uses them. With a
+# workspace of their own, everything else builds without the two.
+#
+# Run cargo in this folder to build them: `cargo build -p crisp-translate-cli`.
+# The version is the same as in ../Cargo.toml; the release checks that.
+
+[workspace]
+resolver = "2"
+members = [
+    "../crates/crisp-docx-align",
+    "../crates/crisp-docx-llm",
+    "../crates/crisp-translate-cli",
+]
+
+[workspace.package]
+version      = "0.2.0"
+edition      = "2021"
+rust-version = "1.75"
+authors      = ["CrispStrobe"]
+license      = "AGPL-3.0-or-later"
+repository   = "https://github.com/CrispStrobe/crisp-docx"
+homepage     = "https://github.com/CrispStrobe/crisp-docx"
+readme       = "../README.md"
+keywords     = ["docx", "ooxml", "office", "word", "footnotes"]
+categories   = ["text-processing", "filesystem"]
+
+[workspace.dependencies]
+crisp-docx-core    = { path = "../crates/crisp-docx-core", version = "0.2.0" }
+thiserror          = "1"
+anyhow             = "1"
+clap               = { version = "4", features = ["derive"] }
+serde              = { version = "1", features = ["derive"] }
+serde_json         = "1"
+tracing            = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tokio              = { version = "1", features = ["macros", "rt-multi-thread", "fs"] }
+reqwest            = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+async-trait        = "0.1"
+futures            = "0.3"
+
+[profile.release]
+lto             = "thin"
+codegen-units   = 1
+strip           = true
+opt-level       = 3

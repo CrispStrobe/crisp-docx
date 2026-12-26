@@ -1,4 +1,5 @@
 /target
+/translate/target
 /Cargo.lock                # generated; checked in only for the workspace, see below
 **/*.rs.bk
 *.profraw

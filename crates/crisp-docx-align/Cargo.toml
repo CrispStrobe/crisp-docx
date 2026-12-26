@@ -1,4 +1,5 @@
 [package]
+workspace   = "../../translate"
 name        = "crisp-docx-align"
 description = "Offline word aligner — awesome-align and SimAlign through CrispEmbed. Generic over the format-id, so callers carry OOXML rPr bytes through translation."
 version.workspace      = true

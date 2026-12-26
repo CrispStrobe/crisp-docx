@@ -5,14 +5,14 @@ Two release channels:
 - **crates.io** — for the OOXML primitives. `cargo install crisp-docx-cli` ↔ the `crisp-docx` binary.
 - **PyPI** — for the Python wheel. `pip install crisp-docx` ↔ `import crisp_docx`.
 
-The translator pipeline crates (`crisp-docx-llm`, `crisp-docx-align`, `crisp-translate-cli`) are **not** published to crates.io: they path-dep the sibling [CrispEmbed](https://github.com/CrispStrobe/CrispEmbed) and [CrispASR](https://github.com/CrispStrobe/CrispASR) repos, neither of which is on crates.io yet. Consumers wanting them keep using `cargo install --git`. See [Unlocking the rest](#unlocking-the-rest) below for what to do upstream first.
+The translator pipeline crates (`crisp-docx-llm`, `crisp-docx-align`, `crisp-translate-cli`) are **not** published to crates.io: they path-dep the sibling [CrispEmbed](https://github.com/CrispStrobe/CrispEmbed) and [CrispASR](https://github.com/CrispStrobe/CrispASR) repos, neither of which is on crates.io yet. Consumers wanting them use the `crisp-translate-full` download or build from three clones (README, Install). See [Unlocking the rest](#unlocking-the-rest) below for what to do upstream first.
 
 ## crates.io
 
 ### Prereqs
 
 1. `cargo login <crates.io-token>` (one-time per machine).
-2. Bump the workspace version in `Cargo.toml::[workspace.package].version` if this version is already published.
+2. Bump the workspace version in `Cargo.toml::[workspace.package].version` (and the same in `translate/Cargo.toml`) if this version is already published.
 
 ### Steps
 
@@ -73,7 +73,7 @@ Note: a single `maturin build` on macOS arm64 only produces a macOS arm64 wheel.
 |---|---|---|
 | crates.io | `cargo install crisp-docx-cli` | `crisp-docx --version` |
 | PyPI | `pip install crisp-docx` | `python -c "import crisp_docx; print(crisp_docx.__version__)"` |
-| Git (translator) | `cargo install --git https://github.com/CrispStrobe/crisp-docx crisp-translate-cli` (needs sibling `../CrispEmbed`, `../CrispASR`) | `crisp-translate --help` |
+| Git | `cargo install --git https://github.com/CrispStrobe/crisp-docx crisp-docx-cli` | `crisp-docx --version` |
 
 ## Reverting
 
