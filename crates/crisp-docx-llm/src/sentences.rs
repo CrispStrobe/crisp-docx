@@ -30,7 +30,7 @@ pub fn sentences(text: &str) -> Vec<Range<usize>> {
         let begins = |c: char| !c.is_lowercase() && c != '–' && c != '-';
         let is_end = match mark {
             '。' | '！' | '？' => true,
-            '.' | '!' | '?' | '؟' | '…' => {
+            '.' | '!' | '?' | '؟' | '…' | '।' | '۔' => {
                 let word = text[start..at]
                     .rsplit(|c: char| !c.is_alphanumeric())
                     .next()
@@ -109,6 +109,7 @@ mod tests {
             ]
         );
         assert_eq!(of("水是人权。住房也是。"), ["水是人权。", "住房也是。"]);
+        assert_eq!(of("बारिश हुई। हम घर गए।").len(), 2);
         assert_eq!(
             of("Ask Prof. Lee. See Fig. 3 of vol. 2 again. It is a fig. Eat it."),
             [

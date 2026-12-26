@@ -437,6 +437,10 @@ Check these: a converted unit is flagged like a mistake. Numbers of two digits c
 only if another one takes their place, since "12" may become "twelve". Single digits
 are not compared.
 
+Another warning names paragraphs that probably lack a sentence: the translation has fewer
+sentences and is clearly shorter than usual in this document. In a test it found about 70 %
+of the paragraphs with a sentence taken out, and named less than 1 % of the complete ones.
+
 Finished translations are saved in `out.docx.progress.jsonl` during the run. If the
 run is interrupted or incomplete, run the same command again, also with another
 provider: only what is missing is translated. The file is deleted when all is done.
@@ -498,7 +502,7 @@ CrispEmbed and CrispASR are sibling-repo path deps; clone both next to this repo
 ```bash
 cargo test --workspace --exclude crisp-docx-py
 (cd translate && cargo test --workspace)
-# 439 tests passing together (December 2026)
+# 441 tests passing together (December 2026)
 ```
 
 CI runs them on Linux and Windows for every pull request, and on macOS as well after a

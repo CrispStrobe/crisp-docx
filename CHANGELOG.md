@@ -5,6 +5,9 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- `crisp-translate` warns about paragraphs whose translation probably lacks a sentence.
+
 ## [0.2.0] — 2026-12-26
 
 ### Fixed

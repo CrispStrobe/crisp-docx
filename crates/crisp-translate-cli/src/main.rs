@@ -37,6 +37,7 @@ use crisp_docx_llm::{
 mod gaps;
 mod labels;
 mod numbers;
+mod omissions;
 mod pieces;
 mod previous;
 mod progress;
@@ -572,6 +573,29 @@ async fn main() -> Result<ExitCode> {
         with_words.len()
     );
     let failed = with_words.len() - succeeded;
+    let new: Vec<(&str, (&str, &str))> = (0..paragraphs.len())
+        .filter(|&i| kept[i].is_none())
+        .filter_map(|i| Some((i, translations[i].as_ref()?)))
+        .map(|(i, to)| {
+            (
+                names[i].as_str(),
+                (paragraphs[i].as_str(), to.text.as_str()),
+            )
+        })
+        .collect();
+    let pairs: Vec<(&str, &str)> = new.iter().map(|(_, pair)| *pair).collect();
+    let short: Vec<&str> = omissions::omissions(&pairs)
+        .into_iter()
+        .map(|i| new[i].0)
+        .collect();
+    if !short.is_empty() {
+        eprintln!(
+            "warning: check {} paragraph(s) whose translation is short and has fewer sentences \
+             than the source: {}",
+            short.len(),
+            short.join(", ")
+        );
+    }
     if !untranslated.is_empty() {
         eprintln!(
             "warning: the model returned {} paragraph(s) in the source language: {}",
