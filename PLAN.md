@@ -347,10 +347,10 @@ shipped includes:
 
 Next, in this order:
 
-1. **Fewer bold words lost with `--preserve-formatting`.** On 200 words of fr-en, MiniLM
-   misses 18 to 24 % of the bold words, with or without sentence marks, awesome-align 6 %.
-   So the model is the limit now, not the length or the punctuation. Measure awesome-align
-   on ro, zh and ja too, and then decide whether to warn when a general encoder is used.
+1. **Japanese with `--preserve-formatting`.** Even awesome-align misses 47 % of the bold words
+   (Chinese 6 %, French 8 %, Romanian 20 %; table in the README). Find out whether the links
+   are missing or the way from links to runs drops them, for example because the gold
+   standard counts single characters or particles as words.
 
 Text without `.`, `!` or `?` is done: with CrispEmbed's alignment by pieces, 94 % instead of
 74 % of the bold words are at the right place (MiniLM, fr-en, two paragraphs of 260 words).

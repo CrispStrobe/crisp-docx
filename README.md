@@ -341,6 +341,19 @@ cargo build --release -p crisp-translate-cli --features full
 
 On 469 French-English and Romanian-English sentences with one formatted span each, the character-level F1 of the formatted span was 81 with awesome-align and 77 with MiniLM. The previous aligner reached 70 with MiniLM.
 
+For Chinese and Japanese take awesome-align. Three paragraphs of 100 to 140 words into
+English, with one word in twelve bold (24 to 46 bold words per cell, so a rough guide):
+
+| From | awesome-align: right / missing | MiniLM: right / missing |
+|---|---|---|
+| French | 83 % / 8 % | 92 % / 16 % |
+| Romanian | 89 % / 20 % | 78 % / 15 % |
+| Chinese | 82 % / 6 % | 52 % / 27 % |
+| Japanese | 73 % / 47 % | 38 % / 75 % |
+
+"Right" is the share of bold words in the translation that should be bold, "missing" the
+share of those that should be bold and are not. Check Japanese documents by eye.
+
 #### A new version of a translated document
 
 For a new version of a document that is translated already, name the earlier version and
