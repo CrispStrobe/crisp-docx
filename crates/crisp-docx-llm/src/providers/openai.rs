@@ -21,7 +21,8 @@ use crate::Error;
 
 pub(crate) struct OpenAiProvider {
     name: &'static str,
-    api_key: String,
+    /// `None` for a server of one's own that asks for no key.
+    api_key: Option<String>,
     model: String,
     base_url: String,
     http: reqwest::Client,
@@ -36,9 +37,10 @@ impl OpenAiProvider {
         name: &'static str,
         default_base: &'static str,
     ) -> Result<Self, Error> {
-        let api_key = cfg
-            .api_key
-            .ok_or_else(|| Error::Config(format!("{name} requires api_key")))?;
+        let api_key = cfg.api_key;
+        if api_key.is_none() && cfg.base_url.is_none() {
+            return Err(Error::Config(format!("{name} requires api_key")));
+        }
         let base_url = cfg.base_url.unwrap_or_else(|| default_base.to_string());
         let http = http::client(name)?;
         Ok(Self {
@@ -48,6 +50,13 @@ impl OpenAiProvider {
             base_url,
             http,
         })
+    }
+
+    fn authorized(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match &self.api_key {
+            Some(key) => request.bearer_auth(key),
+            None => request,
+        }
     }
 }
 
@@ -106,7 +115,7 @@ impl Provider for OpenAiProvider {
             temperature: opts.temperature,
             max_tokens: opts.max_tokens,
         };
-        let request = self.http.post(&url).bearer_auth(&self.api_key).json(&body);
+        let request = self.authorized(self.http.post(&url)).json(&body);
         let bytes = http::send(self.name, request, opts.retries).await?;
         let chat: ChatResponse = serde_json::from_slice(&bytes)?;
         let choice = chat.choices.into_iter().next();
@@ -126,7 +135,7 @@ impl Provider for OpenAiProvider {
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>, Error> {
         let url = format!("{}/models", self.base_url);
-        let request = self.http.get(&url).bearer_auth(&self.api_key);
+        let request = self.authorized(self.http.get(&url));
         let body = http::send(self.name, request, http::FEW_RETRIES).await?;
         let v: Value = serde_json::from_slice(&body)?;
         let arr = v

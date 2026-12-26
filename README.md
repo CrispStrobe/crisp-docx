@@ -262,6 +262,16 @@ Without `--provider`, every provider whose API key is set is used, in this order
 Groq, Cerebras, OpenAI, Anthropic, Together, OpenRouter, Nebius, Scaleway, Mistral,
 Poe, Google. The later ones only get what the earlier ones fail at. A local Ollama
 has to be named.
+
+`--base-url` leads to another server, such as Ollama on another machine or LM Studio,
+llama.cpp and vLLM, which speak the protocol of OpenAI. No key is needed then; if
+`OPENAI_API_KEY` is set, it is sent to that server.
+
+```bash
+crisp-translate input.docx -o out.docx --target-lang German \
+    --provider openai --base-url http://localhost:1234/v1 --model qwen3-8b
+```
+
 `--concurrency 4` (default) translates four paragraphs in parallel.
 
 #### Offline, with an NMT model

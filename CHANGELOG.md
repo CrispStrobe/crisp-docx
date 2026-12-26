@@ -5,6 +5,11 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- `crisp-translate --base-url`: another server for the provider, such as Ollama on another
+  machine, LM Studio, llama.cpp or vLLM. In `crisp-docx-llm`, providers with the protocol of
+  OpenAI need no API key if they have a `base_url`.
+
 ## [0.2.0] — 2026-12-26
 
 ### Fixed
