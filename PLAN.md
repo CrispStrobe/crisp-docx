@@ -355,7 +355,7 @@ links there, sentence by sentence (Chinese 87 %). It misses era names for years 
 transliterations, for example, so only a better model would help.
 
 Text without `.`, `!` or `?` is done: with CrispEmbed's alignment by pieces, 94 % instead of
-74 % of the bold words are at the right place (MiniLM, fr-en, two paragraphs of 260 words).
+74 % of the bold words are at the right place (MiniLM, English to French, two paragraphs of 260 words).
 
 Decided against: endnote styles for documents that define only footnote styles. Word adds
 its own, but a conversion must not change `styles.xml`, so that converting back restores
